@@ -1,4 +1,4 @@
-// 调试通道（extension/drivers/cdp.js）在真实 Chromium 里的行为（验收标准第 38 条）
+// 调试通道（extension/drivers/cdp.js）在真实 Chromium 里的行为（验收标准第 38、49 条）
 //
 // chrome.debugger 换成 Playwright 的 CDP 会话：命令原样转发，网络事件原样回传，
 // 因此这里的点击、按键、输入都是浏览器眼里的真实输入。没装 Playwright 时整体跳过。
@@ -165,6 +165,30 @@ describe('调试通道（真实 DOM）', { skip: !playwright && '未安装 playw
     const { print } = await inject(page, performAction, { action: 'inspect', of: 'click', ref, session });
     assert.equal((await act({ action: 'click', ref, expect: print })).channel, 'cdp');
     assert.deepEqual(await log(), ['row:true:true']);
+  });
+
+  test('第 49 条：批准过的输入在聚焦那一次注入里复验，对不上就不聚焦、不发真实输入', async () => {
+    const sent = [];
+    const spy = {
+      ...api,
+      sendCommand: (target, method, params) => {
+        if (method.startsWith('Input.')) sent.push(method);
+        return api.sendCommand(target, method, params);
+      },
+    };
+    const run = (tabId, fn, args) => inject(page, fn, args);
+    const watched = createCdpDriver({ inject: run, fallback: synthetic, debuggerApi: spy });
+    const ref = await refFor('#name');
+    const before = await page.evaluate(() => ({ value: document.getElementById('name').value, active: document.activeElement.id }));
+    const res = await watched.act(TAB, { action: 'input', ref, text: '新值', expect: 'stale-print', session, i18n: injectedStrings() });
+    assert.deepEqual(res, { ok: false, reason: 'changed' });
+    assert.deepEqual(sent, []);
+    assert.deepEqual(await page.evaluate(() => ({ value: document.getElementById('name').value, active: document.activeElement.id })), before);
+    const { print } = await inject(page, performAction, { action: 'inspect', of: 'input', ref, session });
+    const done = await watched.act(TAB, { action: 'input', ref, text: '新值', expect: print, session, i18n: injectedStrings() });
+    await watched.release();
+    assert.equal(done.channel, 'cdp');
+    assert.equal(await page.evaluate(() => document.getElementById('name').value), '新值');
   });
 
   test('第 14 条：批准过的按键在发真实按键前的 probe 里复验，对不上就不发', async () => {

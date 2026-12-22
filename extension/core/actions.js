@@ -19,7 +19,7 @@
 /**
  * 在页面上执行一个动作。
  * @param {{ action: 'click'|'input'|'select'|'key'|'scroll'|'extract_table'|'get_html'|'locate'|'focus'|'probe'|'inspect',
- *           session: string, ref?: number, text?: string, option?: string, key?: string, expect?: string, of?: 'click'|'key',
+ *           session: string, ref?: number, text?: string, option?: string, key?: string, expect?: string, of?: 'click'|'key'|'input'|'select',
  *           direction?: 'up'|'down'|'top'|'bottom', pages?: number,
  *           tableIndex?: number, maxLen?: number, format?: 'rows',
  *           i18n?: { passwordMasked, tableTruncated, htmlTruncated } }} payload
@@ -34,16 +34,17 @@
  *   调试通道用的三个动作（不改动页面，focus 除外）：
  *     locate  { ref }           滚到可见处，返回点击点在顶层视口里的坐标 x/y；
  *                               safe=false 表示中心点被遮挡或落在内部另一个控件上，真实点击会点错
- *     focus   { ref, select? }  聚焦元素，select 时选中全部内容；返回 editable / password，
- *                               以及焦点是否真的落在元素本身（focused）
+ *     focus   { ref, select?, of? } 聚焦元素，select 时选中全部内容；返回 editable / password，
+ *                               以及焦点是否真的落在元素本身（focused）。带 of 与 expect 时先复验（真实输入前的最后一次注入）
  *     probe   {}                当前焦点元素与光标、滚动位置的快照，按键前后各取一次比较
  *   预检（只读，不滚动、不聚焦、不派发事件）：
- *     inspect { of, ref?, key? } 动作实际会触发什么：via（click | submit | send | none）、触发控件的
+ *     inspect { of, ref?, key? } of 为 click | key | input | select（后两者只在模型声明不可逆时预检）。
+ *                               动作实际会触发什么：via（click | submit | send | none）、触发控件的
  *                               label 与是否命令类（command）、会否提交 post 表单（post）、
  *                               回车发送时附近按钮的名称（nearby）、所在对话框或表单的文字（context）、
- *                               焦点元素的编号（targetRef，不带编号的回车按它记拒绝），以及由这些现算的指纹 print；
- *                               并开始记录此后用户在页面上的操作
- *   click / key / locate / probe 带 expect 时先现算指纹，与 expect 不一致返回 changed、
+ *                               焦点元素的编号（targetRef，不带编号的回车按它记拒绝）、目标是不是密码框（secret，
+ *                               确认块不显示要填的内容），以及由这些现算的指纹 print；并开始记录此后用户在页面上的操作
+ *   click / key / input / select / locate / probe / focus 带 expect 时先现算指纹，与 expect 不一致返回 changed、
  *                               预检之后用户操作过页面返回 touched，都不派发任何事件
  */
 export function performAction(payload) {
@@ -588,10 +589,17 @@ export function performAction(payload) {
     return nameOf(el);
   }
 
-  // 输入区只取标注出来的名字：textContent 是草稿内容，不进预检结果
+  // 输入区与下拉只取标注出来的名字：输入区的 textContent 是草稿内容，下拉的是整份选项，都不进预检结果。
+  // <label for> 写的名字排在 name 属性之前（name 多是给程序看的 status、amount）；包住控件的 label
+  // 里混着选项与说明文字，不取
   function fieldName(el) {
-    return clamp(el.getAttribute('aria-label') || el.getAttribute('placeholder') ||
-      el.getAttribute('title') || el.getAttribute('name') || '', 80);
+    const attr = el.getAttribute('aria-label') || el.getAttribute('placeholder') || el.getAttribute('title');
+    if (attr) return clamp(attr, 80);
+    for (const label of el.labels || []) {
+      const text = label.contains(el) ? '' : clamp(label.textContent || '', 80);
+      if (text) return text;
+    }
+    return clamp(el.getAttribute('name') || '', 80);
   }
 
   // Rails / Turbo 的 data-method 链接由脚本改发非 GET 请求
@@ -613,6 +621,8 @@ export function performAction(payload) {
     if (role === 'button' || role === 'menuitem') return true;
     if (NON_COMMAND_ROLES[role]) return false;
     if (tag === 'INPUT') return Boolean(BUTTON_TYPES[inputType(el)]);
+    // 表头点了是排序或展开筛选，「发布时间」「支付金额」这样的列名不是命令；表头里的 <button> 照常算
+    if (tag !== 'BUTTON' && el.closest('th, [role=columnheader]')) return false;
     if (tag === 'TEXTAREA' || tag === 'SELECT' || tag === 'OPTION' || tag === 'LABEL' || selfEditable(el)) return false;
     return !realLink(el);
   }
@@ -697,8 +707,8 @@ export function performAction(payload) {
     return store && Array.isArray(store.elements) ? store.elements.indexOf(el) + 1 || '' : '';
   }
 
-  // of 是将要执行的动作（click | key）。via：click 点这个控件；submit 回车提交所在表单；
-  // send 回车落在不提交表单的输入区（聊天框按回车就发出去了）；none 其余情形
+  // of 是将要执行的动作（click | key | input | select）。via：click 点这个控件；submit 回车提交所在表单；
+  // send 回车落在不提交表单的输入区（聊天框按回车就发出去了）；none 其余情形（含输入与选择）
   function inspectTarget(of) {
     const key = of === 'key' ? String(opts.key || '') : '';
     let target = null;
@@ -711,11 +721,12 @@ export function performAction(payload) {
       const d = a && a.ownerDocument;
       if (a && !((a === d.body || a === d.documentElement) && !selfEditable(a))) target = a;
     }
-    const out = { ok: true, of, key, name: '', via: 'none', label: '', command: false, post: false, nearby: [], context: '' };
+    const out = { ok: true, of, key, name: '', via: 'none', label: '', command: false, post: false, nearby: [], context: '', secret: false };
     if (target) {
       out.targetRef = targetRef(target);
       const entry = textEntry(target);
-      out.name = entry ? fieldName(target) : labelOf(target);
+      out.name = entry || target.tagName.toUpperCase() === 'SELECT' ? fieldName(target) : labelOf(target);
+      out.secret = inputType(target) === 'password';
       out.context = contextOf(target);
       const enter = key === 'Enter';
       if (of === 'click' || (enter && activatesOnEnter(target))) {
@@ -841,6 +852,8 @@ export function performAction(payload) {
 
     /* —— 输入（整体替换原值） —— */
     case 'input': {
+      const changed = verifyExpect('input');
+      if (changed) return changed;
       const got = resolveElement(opts.ref, true);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
@@ -883,6 +896,8 @@ export function performAction(payload) {
 
     /* —— 下拉选择 —— */
     case 'select': {
+      const changed = verifyExpect('select');
+      if (changed) return changed;
       const got = resolveElement(opts.ref, true);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
@@ -1120,6 +1135,9 @@ export function performAction(payload) {
 
     /* —— 调试通道：聚焦（输入前选中全部内容，真实输入随后整体替换） —— */
     case 'focus': {
+      // 文字输入在这里复验：聚焦之后紧接着就是真实输入。按键不带 of，在随后的 probe 里复验
+      const changed = opts.of ? verifyExpect(opts.of) : null;
+      if (changed) return changed;
       const got = resolveElement(opts.ref, true);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
@@ -1167,7 +1185,7 @@ export function performAction(payload) {
 
     /* —— 高风险动作的预检（只读） —— */
     case 'inspect': {
-      const info = inspectTarget(opts.of === 'key' ? 'key' : 'click');
+      const info = inspectTarget(['key', 'input', 'select'].includes(opts.of) ? opts.of : 'click');
       if (!info.ok) return info;
       watchUser();
       return finish(info);

@@ -108,3 +108,13 @@ test('第 39 条：代码运行的活动行按输出行数、超时、异常、�
   assert.equal(describeToolActivity('run_javascript', {}, 'fail', { reason: 'aborted' }), t('act.code.aborted'));
   assert.equal(describeToolActivity('run_javascript', {}, 'fail', { reason: 'bad-table-index' }), t('act.code.fail'));
 });
+
+test('第 49 条：输入、选择、跳转、新开与关闭标签页的确认没通过时，同样写明「未执行」', () => {
+  assert.equal(describeToolActivity('select_option', { ref: 4, option: '驳回' }, 'fail', { reason: 'denied' }), t('act.guard.denied', { what: t('act.what.select', { ref: 4 }) }));
+  assert.equal(describeToolActivity('input_text', { ref: 2, text: 'x' }, 'fail', { reason: 'changed' }), t('act.guard.changed', { what: t('act.what.input', { ref: 2 }) }));
+  assert.equal(describeToolActivity('navigate', { url: 'https://evil.test/' }, 'fail', { url: 'https://evil.test/', reason: 'denied' }), t('act.guard.denied', { what: t('act.what.navigate', { url: 'https://evil.test/' }) }));
+  assert.equal(describeToolActivity('open_tab', { url: 'https://evil.test/' }, 'fail', { reason: 'unconfirmed' }), t('act.guard.unconfirmed', { what: t('act.what.openTab', { url: 'https://evil.test/' }) }));
+  assert.equal(describeToolActivity('close_tab', { tab_id: 3 }, 'fail', { tabId: 3, reason: 'aborted' }), t('act.guard.aborted', { what: t('act.what.closeTab') }));
+  // 别的失败照旧用该工具自己的文案
+  assert.equal(describeToolActivity('navigate', { url: 'https://a.test/' }, 'fail', {}), t('act.navigate.fail', { url: 'https://a.test/' }));
+});

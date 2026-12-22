@@ -147,7 +147,8 @@ export function createCdpDriver({ inject, fallback, debuggerApi = chrome.debugge
   }
 
   async function typeText(tabId, payload) {
-    const focused = await inject(tabId, performAction, { ...payload, action: 'focus', select: true });
+    // 声明过不可逆、经用户批准的输入带着 expect：聚焦那一次注入先复验，没过就不聚焦也不输入
+    const focused = await inject(tabId, performAction, { ...payload, action: 'focus', select: true, of: 'input' });
     if (!focused || !focused.ok) return focused;
     if (!focused.editable) return { ok: false, reason: 'not-editable', name: focused.name };
     if (!focused.focused) return { ...(await fallback.act(tabId, payload)), fallback: 'unsafe-focus' };

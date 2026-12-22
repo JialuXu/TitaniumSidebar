@@ -192,6 +192,7 @@ const ZH = {
   'ui.ctxHigh': '上下文已用约 {pct}%（约 {used} / {total} tokens），快到模型上限了。请立即压缩，或点「新对话」重新开始。',
   'ui.ctxOver': '按估算，上下文已超出模型窗口（约 {used} / {total} tokens），下一次请求多半会失败。请立即压缩，或点「新对话」重新开始。',
   'ui.ctxCompactNow': '压缩',
+  'ui.ctxMeter': '上下文约 {pct}%',
   'ui.menuOn': '已开启',
   'ui.menuOff': '已关闭',
   'ui.debuggerConfirm':
@@ -220,7 +221,6 @@ const ZH = {
   'ui.cfgApiKey': 'API Key',
   'ui.cfgApiKeyPlaceholder': '可留空',
   'ui.cfgMask': '发送前脱敏',
-  'ui.cfgMaskHint': '身份证 / 银行卡 / 手机号',
   'ui.cfgVision': '模型支持视觉',
   'ui.cfgVisionHint': '启用截图工具与附图；图片无法脱敏。',
   'ui.cfgContextWindow': '上下文窗口（tokens）',
@@ -287,6 +287,7 @@ const ZH = {
   'sys.noWorkTab': '当前没有可关闭的工作标签页。',
   'sys.restrictedUrl': '（受限页面，读取不到网址）',
   'sys.aborted': '（用户已中止，未执行）',
+  'sys.interrupted': '（回合意外中断，这一步没有执行）',
   'sys.batchBroken': '（页面已跳转，本批后续动作未执行，请基于新页面重新规划）',
   'sys.toolLimit': '（系统提示）工具调用次数已达上限，请直接基于已有信息作答。',
   'sys.shotOmitted': '[视口截图已省略]',
@@ -391,6 +392,11 @@ const ZH = {
   'act.what.click': '点击 [{ref}]',
   'act.what.key': '按 {key}',
   'act.what.step': '第 {n} 步',
+  'act.what.input': '填写 [{ref}]',
+  'act.what.select': '选择 [{ref}]',
+  'act.what.navigate': '打开 {url}',
+  'act.what.openTab': '新标签页打开 {url}',
+  'act.what.closeTab': '关闭标签页',
   'act.guard.denied': '{what}：你已拒绝，未执行',
   'act.guard.changed': '{what}：等待确认期间页面变了，未执行',
   'act.guard.touched': '{what}：等待确认期间你操作过页面，未执行',
@@ -398,6 +404,13 @@ const ZH = {
   'act.guard.aborted': '{what}：已停止，未执行',
   'guard.click': '点击 [{ref}]{name}',
   'guard.key': '按 {key}{name}',
+  'guard.input': '在 [{ref}]{name} 里填入「{text}」',
+  'guard.select': '在 [{ref}]{name} 里选择「{option}」',
+  'guard.secret': '（密码，不显示）',
+  'guard.navigate': '当前标签页跳转到 {host}',
+  'guard.openTab': '新开标签页打开 {host}',
+  'guard.closeTab': '关闭标签页「{title}」',
+  'guard.url': '完整网址：{url}',
   'guard.on': '（{name}）',
   'guard.step': '第 {n} 步：',
   'guard.reason': '可能涉及：{risks}',
@@ -413,6 +426,8 @@ const ZH = {
   'guard.risk.consequence': '页面提示后果不可撤销',
   'guard.risk.submit': '提交表单',
   'guard.risk.declared': '模型判断为不可逆操作',
+  'guard.risk.offsite': '前往另一个网站，网址不是你在对话里给出的',
+  'guard.risk.foreignTab': '关闭的不是 AI 打开的标签页',
   'guard.viaSubmit': '回车会提交所在表单（提交按钮：{name}）',
   'guard.noLabel': '无名称',
   'guard.viaSend': '回车可能直接把输入框里的内容发出去',
@@ -676,7 +691,7 @@ const ZH = {
     '接口返回前的占位不能说明操作失败或页面没有数据，更不是回退的理由。' +
     '连续填写多个字段、勾选多项时，用 batch_actions 一次执行这些步骤。' +
     '三、涉及不可逆或对外产生影响的操作——转账、支付、下单、提交审批、删除数据、对外发送消息等——' +
-    '调用 click_element、press_key（或 batch_actions 的对应步骤）时带上 irreversible: true，' +
+    '调用相应工具时带上 irreversible: true（点击、按键、输入、选择、跳转与新开标签页都支持，batch_actions 的步骤同样），' +
     '系统会在执行前请用户确认，你不必先用文字征求同意；拿不准时按不可逆处理。' +
     '用户拒绝后不要重试，也不要换一种操作达成同一效果。' +
     '四、input_text 会整体替换输入框原值而不是追加；填完通常还需要 press_key 回车或点击提交按钮。' +
@@ -818,11 +833,13 @@ const ZH = {
     '支持 React/Vue 等框架的受控组件。填完后通常需要 press_key 回车或 click_element 提交。',
   'tool.input.ref': '输入框的元素编号',
   'tool.input.text': '要填入的完整文本',
+  'tool.input.irreversible': '填入后页面会自动保存或提交、造成不可逆或对外的影响时（如行内编辑改完即生效）设为 true，系统会在执行前请用户确认',
   'tool.select.d':
     '在指定编号的下拉框（原生 <select>）中选择一项，按选项文本匹配。' +
     '若目标不是原生下拉而是自定义组件，改用 click_element 展开后再点选项。',
   'tool.select.ref': '下拉框的元素编号',
   'tool.select.option': '选项的显示文本（也可传 value）',
+  'tool.select.irreversible': '选中后页面会自动保存或提交、造成不可逆或对外的影响时（如选「驳回」即生效）设为 true，系统会在执行前请用户确认',
   'tool.key.d':
     '按下一个功能键。不带 ref 时作用于当前焦点元素，带 ref 时先聚焦该元素再按。' +
     '常用于输入后回车提交、Escape 关闭弹层、方向键在下拉候选中移动。' +
@@ -848,13 +865,15 @@ const ZH = {
   'tool.batch.option': 'select 要选的选项文本或 value',
   'tool.batch.key': 'key 要按的键',
   'tool.batch.direction': 'scroll 的方向',
-  'tool.batch.irreversible': 'click 或 key 这一步会造成不可逆或对外的影响时设为 true，系统会在执行这一步前请用户确认',
+  'tool.batch.irreversible': 'click、key、input 或 select 这一步会造成不可逆或对外的影响时设为 true，系统会在执行这一步前请用户确认',
   'tool.navigate.d': '让当前工作标签页跳转到指定网址（仅支持 http/https）。跳转后元素编号全部重置。',
   'tool.navigate.url': '完整网址，需以 http:// 或 https:// 开头',
+  'tool.navigate.irreversible': '打开这个网址本身就会造成不可逆或对外的影响时（如带操作参数的链接）设为 true，系统会在执行前请用户确认',
   'tool.back.d': '在当前工作标签页执行浏览器后退。',
   'tool.refresh.d': '重新加载当前工作标签页。刷新后元素编号全部重置。',
   'tool.openTab.d': '在新标签页中打开指定网址，并把它设为当前工作标签页（后续操作都作用于它）。',
   'tool.openTab.url': '完整网址，需以 http:// 或 https:// 开头',
+  'tool.openTab.irreversible': '打开这个网址本身就会造成不可逆或对外的影响时设为 true，系统会在执行前请用户确认',
   'tool.switchTab.d': '切换到指定的标签页，并把它设为当前工作标签页。tab_id 来自 list_tabs。',
   'tool.switchTab.id': 'list_tabs 返回的 tab_id',
   'tool.closeTab.d': '关闭指定标签页；不传 tab_id 则关闭当前工作标签页。关闭后会自动切换到另一个可用标签页。',
@@ -975,6 +994,7 @@ const EN = {
   'ui.ctxHigh': 'Context is about {pct}% full (~{used} / {total} tokens) and close to the model limit. Compact now, or start a New chat.',
   'ui.ctxOver': 'By estimate the context already exceeds the model window (~{used} / {total} tokens), so the next request will probably fail. Compact now, or start a New chat.',
   'ui.ctxCompactNow': 'Compact',
+  'ui.ctxMeter': 'Context ~{pct}%',
   'ui.menuOn': 'On',
   'ui.menuOff': 'Off',
   'ui.debuggerConfirm':
@@ -1003,7 +1023,6 @@ const EN = {
   'ui.cfgApiKey': 'API key',
   'ui.cfgApiKeyPlaceholder': 'Optional',
   'ui.cfgMask': 'Redact before sending',
-  'ui.cfgMaskHint': 'ID / bank card / phone numbers',
   'ui.cfgVision': 'Model supports vision',
   'ui.cfgVisionHint': 'Enables screenshots and attached images; images cannot be redacted.',
   'ui.cfgContextWindow': 'Context window (tokens)',
@@ -1068,6 +1087,7 @@ const EN = {
   'sys.noWorkTab': 'There is no working tab to close.',
   'sys.restrictedUrl': '(restricted page, URL not readable)',
   'sys.aborted': '(the user stopped the turn; not executed)',
+  'sys.interrupted': '(the turn stopped unexpectedly; this step was not performed)',
   'sys.batchBroken': '(the page navigated; the remaining actions in this batch were not executed, re-plan against the new page)',
   'sys.toolLimit': '(system) The tool-call limit has been reached; answer directly from what you already have.',
   'sys.shotOmitted': '[viewport screenshot omitted]',
@@ -1170,6 +1190,11 @@ const EN = {
   'act.what.click': 'Click [{ref}]',
   'act.what.key': 'Press {key}',
   'act.what.step': 'Step {n}',
+  'act.what.input': 'Fill [{ref}]',
+  'act.what.select': 'Pick in [{ref}]',
+  'act.what.navigate': 'Open {url}',
+  'act.what.openTab': 'Open {url} in a new tab',
+  'act.what.closeTab': 'Close tab',
   'act.guard.denied': '{what}: you declined — not performed',
   'act.guard.changed': '{what}: the page changed while waiting for approval — not performed',
   'act.guard.touched': '{what}: you used the page while approval was pending — not performed',
@@ -1177,6 +1202,13 @@ const EN = {
   'act.guard.aborted': '{what}: stopped — not performed',
   'guard.click': 'Click [{ref}]{name}',
   'guard.key': 'Press {key}{name}',
+  'guard.input': 'Type "{text}" into [{ref}]{name}',
+  'guard.select': 'Pick "{option}" in [{ref}]{name}',
+  'guard.secret': '(password, hidden)',
+  'guard.navigate': 'Go to {host} in this tab',
+  'guard.openTab': 'Open {host} in a new tab',
+  'guard.closeTab': 'Close the tab "{title}"',
+  'guard.url': 'Full address: {url}',
   'guard.on': ' (on {name})',
   'guard.step': 'Step {n}: ',
   'guard.reason': 'May involve: {risks}',
@@ -1192,6 +1224,8 @@ const EN = {
   'guard.risk.consequence': 'the page says it cannot be undone',
   'guard.risk.submit': 'submitting a form',
   'guard.risk.declared': 'the model judged it irreversible',
+  'guard.risk.offsite': 'leaving for another site at an address you did not give in the chat',
+  'guard.risk.foreignTab': 'closing a tab the AI did not open',
   'guard.viaSubmit': 'Enter submits the surrounding form (submit button: {name})',
   'guard.noLabel': 'unnamed',
   'guard.viaSend': 'Enter may send what is in the box straight away',
@@ -1451,7 +1485,7 @@ const EN = {
     'a placeholder shown before the backend responds is never evidence that the action failed or the page is empty, and never a reason to go back. ' +
     'When filling several fields or ticking several boxes in a row, run those steps in one batch_actions call. ' +
     '3. For irreversible or outward-facing operations — transfers, payments, orders, approval submissions, deleting data, sending messages to other people — ' +
-    'pass irreversible: true to click_element or press_key (or on the matching batch_actions step); the user is asked to approve before it runs, ' +
+    'pass irreversible: true to the tool you call (clicks, key presses, typing, picking options, navigating and opening tabs all accept it, and so do batch_actions steps); the user is asked to approve before it runs, ' +
     'so you do not need to ask for consent in words first. When unsure, treat it as irreversible. ' +
     'If the user declines, do not retry or reach the same effect another way. ' +
     '4. input_text replaces the whole value of a field rather than appending; after filling you usually still need press_key Enter or a click on the submit button. ' +
@@ -1604,11 +1638,13 @@ const EN = {
     'Works with controlled components in React/Vue. Afterwards you usually need press_key Enter or click_element to submit.',
   'tool.input.ref': 'Element number of the input',
   'tool.input.text': 'The complete text to type',
+  'tool.input.irreversible': 'Set to true when filling this field makes the page save or submit on its own with an irreversible or outward-facing effect (such as inline editing that applies immediately); the user is asked to approve before it runs',
   'tool.select.d':
     'Pick an option in the native <select> with the given number, matching on option text. ' +
     'If the target is a custom widget rather than a native dropdown, use click_element to expand it and click the option instead.',
   'tool.select.ref': 'Element number of the dropdown',
   'tool.select.option': 'The option label to pick (its value also works)',
+  'tool.select.irreversible': 'Set to true when picking this option makes the page save or submit on its own with an irreversible or outward-facing effect (such as choosing "Reject" that applies immediately); the user is asked to approve before it runs',
   'tool.key.d':
     'Press one functional key. Without ref it applies to the focused element; with ref that element is focused first. ' +
     'Commonly used to submit with Enter after typing, close a layer with Escape, or move through dropdown candidates with arrow keys. ' +
@@ -1635,13 +1671,15 @@ const EN = {
   'tool.batch.option': 'Option text or value for select',
   'tool.batch.key': 'Key to press for key',
   'tool.batch.direction': 'Direction for scroll',
-  'tool.batch.irreversible': 'Set to true when this click or key step has an irreversible or outward-facing effect; the user is asked to approve before that step runs',
+  'tool.batch.irreversible': 'Set to true when this click, key, input or select step has an irreversible or outward-facing effect; the user is asked to approve before that step runs',
   'tool.navigate.d': 'Navigate the current working tab to a URL (http/https only). All element numbers reset afterwards.',
   'tool.navigate.url': 'Complete URL, must start with http:// or https://',
+  'tool.navigate.irreversible': 'Set to true when opening this address has an irreversible or outward-facing effect by itself (such as a link that carries an action); the user is asked to approve before it runs',
   'tool.back.d': 'Go back in the current working tab.',
   'tool.refresh.d': 'Reload the current working tab. All element numbers reset afterwards.',
   'tool.openTab.d': 'Open a URL in a new tab and make it the current working tab (all further actions apply to it).',
   'tool.openTab.url': 'Complete URL, must start with http:// or https://',
+  'tool.openTab.irreversible': 'Set to true when opening this address has an irreversible or outward-facing effect by itself; the user is asked to approve before it runs',
   'tool.switchTab.d': 'Switch to the given tab and make it the current working tab. tab_id comes from list_tabs.',
   'tool.switchTab.id': 'The tab_id returned by list_tabs',
   'tool.closeTab.d': 'Close the given tab; without tab_id the current working tab is closed. Another available tab becomes active afterwards.',

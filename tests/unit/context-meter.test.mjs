@@ -4,7 +4,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {
   estimateTokens, calibrationRatio, contextUsage, formatTokens,
-  DEFAULT_CONTEXT_WINDOW, CONTEXT_WARN, CONTEXT_HIGH, LEVEL_RANK,
+  DEFAULT_CONTEXT_WINDOW, CONTEXT_WARN, CONTEXT_HIGH,
 } from '../../extension/core/context-meter.js';
 
 test('拉丁字符按 3.5 个折 1 token，每条消息另加 4 的固定开销', () => {
@@ -74,10 +74,6 @@ test('按校准系数放大估算；窗口或系数非法时回落缺省', () =>
   assert.equal(contextUsage(1000, { ratio: 0 }).used, 1000);
   assert.equal(contextUsage(1000, { window: 0 }).window, DEFAULT_CONTEXT_WINDOW);
   assert.equal(contextUsage(undefined).used, 0);
-});
-
-test('档位先后', () => {
-  assert.ok(LEVEL_RANK.ok < LEVEL_RANK.warn && LEVEL_RANK.warn < LEVEL_RANK.high);
 });
 
 test('token 数简写', () => {

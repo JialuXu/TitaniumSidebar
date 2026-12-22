@@ -50,6 +50,23 @@
   <!-- 同源框架：等待确认期间在框架里的输入也算用户操作 -->
   <iframe id="frame" srcdoc="<input id='inner' placeholder='备注'>"></iframe>
 
+  <!-- 改了就生效的下拉与行内编辑：只在模型声明不可逆时预检。名字取 <label for>，不取 name 属性与整份选项；
+       包住控件的 label 里混着别的文字，不取 -->
+  <label for="verdict" id="verdict-label">审批结果</label>
+  <select id="verdict" name="status"><option>通过</option><option>驳回</option></select>
+  <label for="pin">交易密码</label><input id="pin" type="password" name="pin">
+  <label>备注说明 <input id="memo" name="memo"></label>
+
+  <!-- 可排序的表头：整格可点，或只有里面的排序控件可点（Element UI 的写法）；表头里的 <button> 照常是命令 -->
+  <table id="list">
+    <thead><tr>
+      <th id="th-time" style="cursor:pointer" onclick="this.dataset.sorted = '1'"><span>发布时间</span></th>
+      <th><span id="th-order-sort" style="cursor:pointer" onclick="this.dataset.sorted = '1'">下单时间</span></th>
+      <th id="th-ops"><button id="th-del">删除所选</button></th>
+    </tr></thead>
+    <tbody><tr><td>2026-12-01</td><td>2026-12-02</td><td></td></tr></tbody>
+  </table>
+
   <a id="news" href="https://example.com/a">央行发布新规</a>
   <a id="del-link" href="#" onclick="return false">删除</a>
   <label><input id="agree" type="checkbox"> 同意协议</label>

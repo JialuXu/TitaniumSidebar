@@ -72,6 +72,12 @@
   <div id="skill-suggest" class="skill-suggest" hidden></div>
 
   <!-- 消息流 -->
+  <!-- 上下文用量提示：用量过约 70% 才出现，顶部栏下方右对齐的一行小字，不进消息流 -->
+  <div id="ctx-meter" class="ctx-meter" role="status" hidden>
+    <span id="ctx-meter-text"></span>
+    <button id="ctx-meter-btn" class="ctx-meter-btn" type="button" data-i18n="ui.ctxCompactNow">压缩</button>
+  </div>
+
   <main id="chat" class="chat">
     <div id="welcome" class="welcome">
       <div class="welcome-title">Titanium</div>
@@ -180,7 +186,6 @@
         <input id="cfg-mask" type="checkbox" checked>
         <span data-i18n="ui.cfgMask">发送前脱敏</span>
       </label>
-      <p class="cfg-hint" data-i18n="ui.cfgMaskHint">身份证 / 银行卡 / 手机号</p>
       <label class="cfg-switch">
         <input id="cfg-actions" type="checkbox">
         <span data-i18n="ui.cfgActions">允许页面操作</span>

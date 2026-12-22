@@ -27,7 +27,10 @@
 //   navigate({ url }) / goBack() / refresh()        → 页面变化（url 已在这里校验为 http/https）
 //   openTab({ url }) / switchTab({ tabId })         → 页面变化
 //   closeTab({ tabId })                             → { remaining, change }
+//   tabInfo({ tabId })                              → { id, title, url, opened } | null：关闭前的确认用，
+//                                                      tabId 为 null 指工作页；opened 表示是 AI 打开的标签页
 //   listTabs()                                      → [{ id, title, url, active, isWork }]
+//   跳转、新开与关闭标签页同样经门控（core/action-guard.js 的 guardBrowserAction）
 //
 // provider 方法失败时 throw Error（message 已按当前语言取词，直接作为工具结果给模型）。
 // 「页面变化」形状见 core/format.js 的 formatPageChange。
@@ -40,7 +43,7 @@ import {
   TOGGLE_ROLES, formatCodeResult, clipMiddle,
 } from './format.js';
 import { t, q } from './i18n.js';
-import { guardAction } from './action-guard.js';
+import { guardAction, guardBrowserAction } from './action-guard.js';
 
 /** 纯感知模式下每个用户回合的最大工具轮数，超过后强制模型直接作答 */
 export const MAX_TOOL_ROUNDS = 5;
@@ -178,6 +181,7 @@ export function buildToolDefs({ vision = false, actions = false } = {}) {
         {
           ref: { type: 'integer', description: t('tool.input.ref') },
           text: { type: 'string', description: t('tool.input.text') },
+          irreversible: { type: 'boolean', description: t('tool.input.irreversible') },
         },
         ['ref', 'text']),
 
@@ -185,6 +189,7 @@ export function buildToolDefs({ vision = false, actions = false } = {}) {
         {
           ref: { type: 'integer', description: t('tool.select.ref') },
           option: { type: 'string', description: t('tool.select.option') },
+          irreversible: { type: 'boolean', description: t('tool.select.irreversible') },
         },
         ['ref', 'option']),
 
@@ -225,7 +230,10 @@ export function buildToolDefs({ vision = false, actions = false } = {}) {
         ['direction']),
 
       fn('navigate', t('tool.navigate.d'),
-        { url: { type: 'string', description: t('tool.navigate.url') } },
+        {
+          url: { type: 'string', description: t('tool.navigate.url') },
+          irreversible: { type: 'boolean', description: t('tool.navigate.irreversible') },
+        },
         ['url']),
 
       fn('go_back', t('tool.back.d')),
@@ -233,7 +241,10 @@ export function buildToolDefs({ vision = false, actions = false } = {}) {
       fn('refresh', t('tool.refresh.d')),
 
       fn('open_tab', t('tool.openTab.d'),
-        { url: { type: 'string', description: t('tool.openTab.url') } },
+        {
+          url: { type: 'string', description: t('tool.openTab.url') },
+          irreversible: { type: 'boolean', description: t('tool.openTab.irreversible') },
+        },
         ['url']),
 
       fn('switch_tab', t('tool.switchTab.d'),
@@ -493,9 +504,10 @@ function withChange(text, change) {
  * 执行一次工具调用，产出回填消息历史所需的对象。
  * @param {{ id: string, name: string, arguments: string }} call llm-client 拼装好的调用
  * @param {object} provider 外壳注入的执行接口（见文件头注释）
- * @param {{ readChars?: number, url?: string, textTotal?: number, signal?: AbortSignal }} [turn]
+ * @param {{ readChars?: number, url?: string, textTotal?: number, signal?: AbortSignal, userText?: string }} [turn]
  *   本回合的读取账本与「模型手里那份页面」的基准：外壳在回合开始时按 sentPage 填好，
  *   读取时对不上就给模型一句告警（位置会随页面变化漂移，不变式 9）。
+ *   userText 是用户在本会话里亲手写下的文字：跳转到它提过的网站不必再确认（见 guardBrowserAction）。
  *   signal 是本回合的中止信号，用户点「停止」时正在运行的代码随之终止、等待中的确认随之作废。
  *   guardDenials（本函数懒创建）记下本回合用户拒绝过的动作，模型再请求同一个就直接拒绝、不再弹窗。
  * @param {Set<string>} [registered] 本次请求实际注册的工具名。不在其中的调用一律不执行：
@@ -542,9 +554,10 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
   // 页内动作都经门控：点击与回车先预检，高风险的请用户批准后才执行（core/action-guard.js）。
   // 放在 core 而不是外壳的 provider.act 里：任何外壳只要实现 provider，就带着这道门
   const denials = turn.guardDenials || (turn.guardDenials = new Set());
+  const declaredBy = (a) => a.irreversible === true || a.irreversible === 'true';
   const guardedAct = (spec, a, step) => guardAction({
     payload: spec.payload(a),
-    declared: a.irreversible === true || a.irreversible === 'true',
+    declared: declaredBy(a),
     inspect: provider.inspect ? (p) => provider.inspect(p) : null,
     confirm: provider.confirm ? (request, signal) => provider.confirm(request, signal) : null,
     execute: (p) => provider.act(p),
@@ -552,6 +565,18 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
     signal: turn.signal,
     step,
   });
+
+  // 浏览器级动作同样经门控：离开当前网站、网址又不是用户给的，关闭不是 AI 打开的标签页，或模型声明了不可逆。
+  // 没通过时把原因记进活动行数据，文案与页内动作的确认失败同一套
+  const guardedBrowser = async (payload, execute) => {
+    const { result } = await guardBrowserAction({
+      payload, declared: declaredBy(args), from: turn.url || '', userText: turn.userText || '',
+      confirm: provider.confirm ? (request, signal) => provider.confirm(request, signal) : null,
+      execute, denials, signal: turn.signal,
+    });
+    if (!result.ok) meta.data = { url: payload.url, reason: result.reason };
+    return result;
+  };
 
   // 页内单步动作的公共壳：失败映射成可读文案，成功拼「结果描述 + 页面变化摘要」
   const doAct = async (spec) => {
@@ -831,7 +856,9 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
       case 'navigate': {
         const url = String(args.url || '').trim();
         if (!HTTP_URL.test(url)) return reply(t('sys.badUrl'));
-        const change = await provider.navigate({ url });
+        const gate = await guardedBrowser({ action: 'navigate', url }, () => provider.navigate({ url }));
+        if (!gate.ok) return reply(describeFailure(gate, args));
+        const change = gate.value;
         meta.ok = true;
         meta.data = { url, title: change && change.title, navigated: true };
         return reply(provider.mask(withChangeSynced(t('res.navigated', { url }), change)));
@@ -854,7 +881,9 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
       case 'open_tab': {
         const url = String(args.url || '').trim();
         if (!HTTP_URL.test(url)) return reply(t('sys.badUrl'));
-        const change = await provider.openTab({ url });
+        const gate = await guardedBrowser({ action: 'open_tab', url }, () => provider.openTab({ url }));
+        if (!gate.ok) return reply(describeFailure(gate, args));
+        const change = gate.value;
         meta.ok = true;
         meta.data = { url, title: change && change.title, navigated: true };
         return reply(provider.mask(withChangeSynced(t('res.openedTab', { url }), change)));
@@ -870,7 +899,14 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
 
       case 'close_tab': {
         const tabId = args.tab_id == null ? null : Number(args.tab_id);
-        const res = await provider.closeTab({ tabId });
+        // 没有 tabInfo 的外壳说不清标签页的来历，按「不是 AI 打开的」请用户确认
+        const tab = provider.tabInfo ? await provider.tabInfo({ tabId }) : { id: tabId, title: '', url: '', opened: false };
+        const gate = await guardedBrowser({ action: 'close_tab', tab }, () => provider.closeTab({ tabId }));
+        if (!gate.ok) {
+          meta.data.tabId = tabId;
+          return reply(describeFailure(gate, args));
+        }
+        const res = gate.value;
         meta.ok = true;
         meta.data = { tabId, navigated: Boolean(res.change && res.change.navigated) };
         const head = t('res.closedTab', {

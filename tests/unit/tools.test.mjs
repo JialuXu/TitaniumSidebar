@@ -232,7 +232,7 @@ test('跳转后把本回合的页面基准同步到新页，后续读取不误�
     readPageText: ({ offset, length }) => ({ ok: true, text: 'y', start: offset, end: offset + 1, total: 777, url: 'https://b.test/' }),
   });
   const reg = registeredFor({ actions: true });
-  const turn = { url: 'https://a.test/', textTotal: 50000 };
+  const turn = { url: 'https://a.test/', textTotal: 50000, userText: '去 b.test 看看' };
   await dispatchToolCall(call('navigate', { url: 'https://b.test/' }), provider, turn, reg);
   assert.equal(turn.url, 'https://b.test/');
   assert.equal(turn.textTotal, 777);
@@ -275,7 +275,7 @@ test('第 13 条：navigate / open_tab 只放行 http/https，别的网址不交
     assert.equal(res.toolMessage.content, t('sys.badUrl'));
   }
   assert.equal(calls.length, 0);
-  await dispatchToolCall(call('navigate', { url: ' https://b.test/ ' }), provider, {}, reg);
+  await dispatchToolCall(call('navigate', { url: ' https://b.test/ ' }), provider, { userText: 'https://b.test/' }, reg);
   assert.deepEqual(calls[0], { name: 'navigate', arg: { url: 'https://b.test/' } });
 });
 
@@ -495,7 +495,7 @@ test('调试通道焦点落不到元素上、改用合成事件时，结果补�
   assert.ok(res.toolMessage.content.includes(t('res.fallback.unsafeFocus')));
 });
 
-test('第 14 条：模型声明 irreversible 时，规则没命中也要确认；输入类动作不预检', async () => {
+test('第 14 条：模型声明 irreversible 时，规则没命中也要确认；没声明的输入不预检', async () => {
   const { provider, asked, acts } = guarded(true);
   await dispatchToolCall(call('click_element', { ref: 5, irreversible: true }), provider, {}, ACTIONS());
   assert.equal(asked.length, 1);
@@ -506,12 +506,13 @@ test('第 14 条：模型声明 irreversible 时，规则没命中也要确认�
   assert.equal(acts().length, 3);
 });
 
-test('irreversible 参数出现在点击、按键与批量步骤的定义里', () => {
+test('irreversible 参数出现在点击、按键、输入、选择、跳转、新开标签页与批量步骤的定义里', () => {
   const defs = Object.fromEntries(buildToolDefs({ actions: true }).map((d) => [d.function.name, d.function.parameters]));
-  assert.equal(defs.click_element.properties.irreversible.type, 'boolean');
-  assert.equal(defs.press_key.properties.irreversible.type, 'boolean');
+  for (const name of ['click_element', 'press_key', 'input_text', 'select_option', 'navigate', 'open_tab']) {
+    assert.equal(defs[name].properties.irreversible.type, 'boolean', name);
+  }
   assert.equal(defs.batch_actions.properties.steps.items.properties.irreversible.type, 'boolean');
-  assert.ok(!defs.input_text.properties.irreversible);
+  assert.ok(!defs.scroll_page.properties.irreversible, '滚动不改动页面数据，不接受声明');
 });
 
 test('mergePageChanges：新增取并集并剔除已消失的，状态变化取最早 from 与最晚 to', () => {
@@ -741,4 +742,68 @@ test('第 39 条：中止信号交给 provider，用户中止时回填「已停�
   const r = await runJs({ code: 'x' }, crashed.provider);
   assert.equal(r.toolMessage.content, '沙箱崩了');
   assert.equal(r.meta.data.reason, 'sandbox-error');
+});
+
+/* ========== 声明不可逆的输入与选择、浏览器级动作的确认（第 49 条） ========== */
+
+test('第 49 条：声明不可逆的选择与输入先预检、请用户确认，批准后执行载荷带指纹', async () => {
+  const { provider, asked, acts, inspected } = (() => {
+    const inspected = [];
+    const g = guarded(true, { inspect: (p) => { inspected.push(p); return { ...RISKY, via: 'none', command: false, name: '审批结果', label: '', print: 'p:审批结果' }; } });
+    return { ...g, inspected };
+  })();
+  const res = await dispatchToolCall(call('select_option', { ref: 4, option: '驳回', irreversible: true }), provider, {}, ACTIONS());
+  assert.deepEqual(inspected, [{ action: 'select', ref: 4, option: '驳回' }]);
+  assert.equal(asked.length, 1);
+  assert.deepEqual(acts().map((c) => c.arg), [{ action: 'select', ref: 4, option: '驳回', expect: 'p:审批结果' }]);
+  assert.equal(res.meta.ok, true);
+  await dispatchToolCall(batch([{ action: 'input', ref: 2, text: '100', irreversible: true }]), provider, {}, ACTIONS());
+  assert.equal(asked.length, 2, '批量里声明过的输入步骤同样确认');
+});
+
+const offsite = { url: 'https://www.eastmoney.com/a' };
+
+test('第 49 条：跳转与新开标签页去往别的网站、网址又不是用户给的：没有确认渠道就不执行', async () => {
+  const { provider, calls } = fakeProvider();
+  for (const name of ['navigate', 'open_tab']) {
+    const res = await dispatchToolCall(call(name, { url: 'https://evil.test/c?d=secret' }), provider, { ...offsite }, ACTIONS());
+    assert.equal(res.meta.ok, false, name);
+    assert.equal(res.meta.data.reason, 'unconfirmed');
+    assert.equal(res.toolMessage.content, t('fail.unconfirmed'));
+  }
+  assert.equal(calls.length, 0);
+});
+
+test('第 49 条：同一网站与用户给过的网站直接跳转；别的网站经用户批准后跳转，拒绝则不跳', async () => {
+  const asked = [];
+  let answer = true;
+  const { provider, calls } = fakeProvider({ openTab: { navigated: true, title: '新页', url: 'https://evil.test/' } });
+  provider.confirm = async (request) => { asked.push(request); return answer; };
+  await dispatchToolCall(call('navigate', { url: 'https://data.eastmoney.com/r' }), provider, { ...offsite }, ACTIONS());
+  await dispatchToolCall(call('navigate', { url: 'https://www.bing.com/search?q=1' }), provider, { ...offsite, userText: '去 bing.com 搜' }, ACTIONS());
+  assert.equal(asked.length, 0);
+  await dispatchToolCall(call('open_tab', { url: 'https://evil.test/' }), provider, { ...offsite }, ACTIONS());
+  assert.equal(asked.length, 1);
+  assert.deepEqual(calls.map((c) => c.name), ['navigate', 'navigate', 'openTab']);
+  answer = false;
+  const res = await dispatchToolCall(call('navigate', { url: 'https://evil2.test/' }), provider, { ...offsite }, ACTIONS());
+  assert.equal(res.meta.data.reason, 'denied');
+  assert.equal(res.toolMessage.content, t('fail.denied'));
+  assert.equal(calls.length, 3);
+});
+
+test('第 49 条：关闭 AI 打开的标签页直接关；关闭用户的标签页要确认，没有确认渠道或说不清来历都不关', async () => {
+  const tabs = { 7: { id: 7, title: 'AI 开的', url: 'https://a.test/', opened: true }, 8: { id: 8, title: '报销单', url: 'https://oa.test/', opened: false } };
+  const { provider, calls } = fakeProvider({ tabInfo: ({ tabId }) => tabs[tabId] || null, closeTab: { remaining: 2, change: null } });
+  await dispatchToolCall(call('close_tab', { tab_id: 7 }), provider, {}, ACTIONS());
+  assert.ok(calls.some((c) => c.name === 'closeTab' && c.arg.tabId === 7));
+  const res = await dispatchToolCall(call('close_tab', { tab_id: 8 }), provider, {}, ACTIONS());
+  assert.equal(res.meta.data.reason, 'unconfirmed');
+  assert.ok(!calls.some((c) => c.name === 'closeTab' && c.arg.tabId === 8));
+
+  const bare = fakeProvider({ closeTab: { remaining: 1, change: null } });
+  delete bare.provider.tabInfo;
+  const blind = await dispatchToolCall(call('close_tab', {}), bare.provider, {}, ACTIONS());
+  assert.equal(blind.meta.data.reason, 'unconfirmed');
+  assert.equal(bare.calls.length, 0);
 });
