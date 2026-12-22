@@ -563,41 +563,38 @@ body {
   border-radius: var(--radius-sm);
 }
 
-/* 上下文快满的提醒：警示黄提示条 + 右侧「压缩」按钮；high 档边线加深 */
-.ctx-warn {
+/* 上下文用量提示：顶部栏下方右对齐的一行小字 +「压缩」文字按钮，像顶部栏的一行脚注。
+   放在消息区之外：钉进消息区会与右对齐的用户气泡抢位置、滚动时压在正文上。high 档字色换成警示红 */
+.ctx-meter {
+  flex-shrink: 0;
   display: flex;
   align-items: center;
-  gap: 10px;
-}
-
-.ctx-warn > span {
-  flex: 1;
-  min-width: 0;
-}
-
-.ctx-warn.high {
-  color: var(--negative);
-  background: var(--negative-soft);
-  border-left-color: var(--negative);
-}
-
-.ctx-warn-btn {
-  flex-shrink: 0;
-  border: none;
-  height: 24px;
-  padding: 0 10px;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 20px;
+  margin-top: 4px;
+  padding: 0 calc(var(--gap) - 6px) 0 var(--gap); /* 「压缩」自带 6px 内边距，文字右缘与消息对齐 */
   font-size: 11px;
+  color: var(--text-3);
+  cursor: default;
+}
+
+.ctx-meter.high { color: var(--negative); }
+
+.ctx-meter-btn {
+  height: 16px;
+  padding: 0 6px;
+  border: none;
+  background: none;
+  font: inherit;
   font-weight: 500;
-  color: var(--text-inverse);
-  background: var(--caution);
+  color: var(--accent);
   border-radius: var(--radius-pill);
   cursor: pointer;
-  font-family: inherit;
 }
 
-.ctx-warn.high .ctx-warn-btn { background: var(--negative); }
-.ctx-warn-btn:hover { filter: brightness(0.92); }
-.ctx-warn-btn:disabled { opacity: 0.5; cursor: default; filter: none; }
+.ctx-meter-btn:hover { background: var(--accent-soft); }
+.ctx-meter-btn:disabled { color: var(--text-3); background: none; cursor: default; }
 
 /* ========== 过程时间轴 ========== */
 /* 一条回复里最终回答之前的过程（活动行 + 中途说明段）收进 .tool-trace，整体向右缩进，

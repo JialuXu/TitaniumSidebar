@@ -12,7 +12,7 @@ import {
 } from './tools.js';
 import { describeToolActivity } from './activity.js';
 import {
-  buildRequestMessages, buildCompactRequest, stripImagesFromHistory, trimRetainedReads,
+  buildRequestMessages, buildCompactRequest, stripImagesFromHistory, trimRetainedReads, closeToolChain, userWrittenText,
 } from './conversation.js';
 import { buildCompactState } from './compact.js';
 import { estimateTokens, calibrationRatio, contextUsage } from './context-meter.js';
@@ -199,8 +199,12 @@ export async function* runAgentTurn({
   const roundLimit = actionsEnabled ? MAX_ACTION_ROUNDS : MAX_TOOL_ROUNDS;
   // 本回合的读取账本 + 「模型手里那份页面」的基准。基准取 sentPage 而不是当前页面：
   // 位置是否还作数，要看模型上次实际看到的是哪一页、多长（不变式 6）。
-  // 中止信号一并交给工具：用户点「停止」时正在运行的代码随之终止
-  const turn = { readChars: 0, url: sentPage.url, textTotal: sentPage.textTotal || 0, signal };
+  // 中止信号一并交给工具：用户点「停止」时正在运行的代码随之终止。
+  // 用户亲手写下的文字给跳转门控用：去往用户提过的网站不必再确认（回合里用户插不进新消息，取一次即可）
+  const turn = {
+    readChars: 0, url: sentPage.url, textTotal: sentPage.textTotal || 0, signal,
+    userText: userWrittenText(messages),
+  };
   const aborted = () => Boolean(signal && signal.aborted);
   let rounds = 0;             // 已完成的工具轮数
   const stats = turnStats();
@@ -373,6 +377,8 @@ export async function* runAgentTurn({
       yield { type: 'next-round' };
     }
   } finally {
+    // 回合中途抛错、或外壳处理事件时出错不再往下读：补齐还没回填的调用，会话才不会从此每次都 400
+    closeToolChain(messages, t('sys.interrupted'));
     stripImagesFromHistory(messages); // 回合收尾：历史不保留截图的真图（用户附图不受影响）
     trimRetainedReads(messages);      // 同理，读到的正文跨回合只保留最近的那些
   }

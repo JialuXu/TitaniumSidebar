@@ -11,7 +11,7 @@ import { runAgentTurn, requestCompaction, measureNextRequest, describeError } fr
 import { describeTrace } from './core/activity.js';
 import { annotateScreenshot } from './core/annotate.js';
 import { prepareImage, MAX_IMAGES, MAX_FILE_BYTES } from './core/images.js';
-import { BUDGETS } from './core/format.js';
+import { BUDGETS, cleanTitle } from './core/format.js';
 import { maskSensitive } from './core/masker.js';
 import { hasUserInput, lastTurnHasWrites, rewindLastTurn } from './core/conversation.js';
 import {
@@ -19,8 +19,8 @@ import {
   initialPage, pageFromSnapshot, fullSnapshotArgs, MAX_ELEMENTS, SETTLE, loadingOf,
 } from './core/page-sync.js';
 import { parseCompactCommand } from './core/compact.js';
-import { testConnection, isContextOverflow } from './core/llm-client.js';
-import { formatTokens, LEVEL_RANK } from './core/context-meter.js';
+import { testConnection } from './core/llm-client.js';
+import { formatTokens } from './core/context-meter.js';
 import {
   normalizeConfig, activeProfile, emptyProfile, profileLabel, buildSettingsExport, parseSettingsImport,
   parseContextWindow, formatContextWindow, mergeImportedConfig,
@@ -96,7 +96,7 @@ const state = {
   saveWarnedFor: null, // 已提示过「未能保存到历史」的 sessionId：同一段会话只提示一次
   // 上下文用量：calib 是按接口套记的校准系数（分词器是模型的属性，跨会话沿用）；
   // warned 是本段会话已提示到的档位，只在升档时提示；usage 是最近一次测量，供「+」菜单显示
-  ctx: { calib: { profileId: '', ratio: 1 }, warned: 'ok', usage: null },
+  ctx: { calib: { profileId: '', ratio: 1 }, usage: null },
   // URL 建议：items 为当前命中的 [{ id, host }]；dismissed 记「host|skillId」，本会话不再建议
   suggest: { items: [], dismissed: new Set() },
 };
@@ -106,7 +106,7 @@ const els = {};
 [
   'btn-new-chat', 'btn-settings', 'btn-context', 'ctx-chip-text', 'ctx-dot',
   'ctx-detail', 'ctx-detail-title', 'ctx-detail-url', 'ctx-detail-stats',
-  'ctx-detail-outline', 'ctx-detail-text',
+  'ctx-detail-outline', 'ctx-detail-text', 'ctx-meter', 'ctx-meter-text', 'ctx-meter-btn',
   'chat', 'welcome', 'config-hint', 'btn-goto-settings', 'input', 'btn-send',
   'attach-tray', 'image-file', 'toast', 'image-viewer',
   'btn-plus', 'plus-menu',
@@ -163,6 +163,7 @@ function applyLocale(loc) {
   renderSkillChip();
   renderSkillSuggest();
   renderAttachTray(); // ✕ 的提示文字随语言
+  renderContextMeter();
   // 历史浮层开着才重渲（列表要读存储，没开就不白读一次）；消息流里的历史内容保持原语言
   if (state.ui.historyOpen) renderHistoryList();
   if (isSettingsOpen()) renderProfileOptions(); // 下拉里「未命名」兜底文案随语言
@@ -509,6 +510,11 @@ async function rebuildPageAfterNavigation(tab) {
   };
 }
 
+// AI 打开的标签页：open_tab 新开的、页内动作顺带打开的（target=_blank / window.open）。
+// 关闭这些不必再问用户；别的标签页是用户自己的，关之前要确认（core/action-guard.js）。
+// 标签页编号在浏览器这次运行期间不重复，只记在内存里，随侧边栏关闭清空
+const agentTabs = new Set();
+
 // 记下工作页在动作期间打开的新标签页（target=_blank / window.open 的 openerTabId 指向它）。
 // 动作注入前开始记、页面同步完停，只有这些标签页才算「本动作打开的」。
 function watchOpenedTabs(openerId) {
@@ -707,6 +713,7 @@ const provider = {
       return { result, change };
     } finally {
       opened.stop();
+      for (const id of opened.ids) agentTabs.add(id);
     }
   },
 
@@ -743,6 +750,7 @@ const provider = {
   async openTab({ url }) {
     requireActionsOn();
     const tab = await chrome.tabs.create({ url, active: true });
+    agentTabs.add(tab.id);
     return await afterNavigation(tab.id);
   },
 
@@ -777,6 +785,16 @@ const provider = {
       change = await afterNavigation(next.id);
     }
     return { remaining: tabs.length, change };
+  },
+
+  // 关闭前的确认用：标签页叫什么、是不是 AI 打开的。tabId 为 null 指工作页；标签页不存在时返回 null，
+  // 由随后的 closeTab 报出原因
+  async tabInfo({ tabId }) {
+    const id = tabId == null ? state.page.tabId : tabId;
+    if (id == null) return null;
+    let tab;
+    try { tab = await chrome.tabs.get(id); } catch { return null; }
+    return { id, title: cleanTitle(tab.title || ''), url: tab.url || '', opened: agentTabs.has(id) };
   },
 
   async listTabs() {
@@ -1177,28 +1195,29 @@ function updateComposer() {
   const busy = state.ui.phase !== 'idle';
   els.btnSend.textContent = t(busy ? 'ui.stop' : 'ui.send');
   els.btnSend.classList.toggle('stop', busy);
-  els.chat.querySelectorAll('.ctx-warn-btn').forEach((b) => { b.disabled = busy; });
+  els.ctxMeterBtn.disabled = busy;
 }
 
 // 一个问答回合：流式产文 → 模型请求工具 → 执行并回填 → 再次请求。
 // 轮数上限、降级、tool 链补齐这些规则都在 core/agent.js，这里只把它产出的事件画成界面，
 // 并在回合收尾统一落库（正常结束 / 出错 / 用户停止都算）。
 async function runAgentLoop(el) {
-  state.abortController = new AbortController();
+  // 发送时中止槽位已在等页面那一步就位，重新生成从这里开始
+  if (!state.abortController) state.abortController = new AbortController();
   const signal = state.abortController.signal;
 
-  // 本回合读写的消息数组在开始时捕获一次：「新对话」在回合进行中把 state.messages
+  // 本回合所属的会话在开始时取定一次：「新对话」在回合进行中把 state.messages
   // 换成新数组后，本回合仍在飞的回填（残句、tool 占位）落进这份已被弃用的旧数组，
-  // 不会污染新会话——否则孤儿 tool 消息会让新会话的第一次请求直接 400。
+  // 不会污染新会话——否则孤儿 tool 消息会让新会话的第一次请求直接 400；收尾也落进原来那段会话的记录。
   // 接口套与技能同理在开始时取定：流式中切换不影响进行中的回合，下一条消息生效。
-  const messages = state.messages;
+  const conv = currentConversation();
+  const messages = conv.messages;
   const profile = activeProfile(state.config);
 
   let seg = el.content;       // 当前正文段（工具轮次间会新开段，段间夹活动行）
   let thinking = el.thinking; // 当前「思考中」指示
   let row = null;             // 正在执行的那次工具调用的活动行
   let reasoning = null;       // 当前段的思考过程块（模型给了思考内容才建）
-  let turnError = null;       // 最终那次请求的错误（收尾时判断是否已超窗）
 
   // 流式重渲按帧合并：每帧最多重渲一次当前段
   let pending = '';
@@ -1227,92 +1246,110 @@ async function runAgentLoop(el) {
     provider: turnProvider,
     profile,
     actionsEnabled: Boolean(state.config.actionsEnabled),
-    skillId: state.skillId,
+    skillId: conv.skillId,
     toolsBroken: state.toolsBroken,
     perceivable: () => state.page.status === 'ok',
-    compact: state.compact,
-    sentPage: state.sentPage,
+    compact: conv.compact,
+    sentPage: conv.sentPage,
     signal,
   });
 
-  for await (const ev of events) {
-    switch (ev.type) {
-      case 'request':
-        console.log('[发送内容]', ev.messages); // 验收依据：控制台可核对脱敏后的实际发送内容
-        break;
-      case 'reasoning':
-        thinking.remove(); // 思考过程块的摘要行接替「思考中」指示
-        if (!reasoning) {
-          reasoning = createReasoning('', true);
-          seg.before(reasoning);
-        }
-        reasoning.lastElementChild.textContent = ev.content;
-        maybeScroll();
-        break;
-      case 'delta':
-        thinking.remove(); // 首字到达即撤掉「思考中」指示
-        if (reasoning) settleReasoning(reasoning, false);
-        pending = ev.content;
-        if (!rafId) rafId = requestAnimationFrame(render);
-        break;
-      case 'segment':
-        if (rafId) cancelAnimationFrame(rafId);
-        rafId = 0;
-        thinking.remove();
-        if (reasoning) settleReasoning(reasoning, false);
-        seg.innerHTML = ev.content ? renderMarkdown(ev.content) : '';
-        break;
-      case 'calibration':
-        state.ctx.calib = { profileId: profile.id, ratio: ev.ratio };
-        break;
-      case 'degraded':
-        if (ev.what === 'tools') state.toolsBroken = true; // 本会话此后不再带 tools
-        appendNote(el.root, t(ev.what === 'tools' ? 'ui.noteToolsDegraded' : 'ui.noteImageDegraded'));
-        break;
-      case 'tool-round':
-        // 本段正文只是中途说明，与随后的活动行一起收进过程时间轴；空段不留
-        moveSegmentToTrace(el.root, seg, reasoning);
-        break;
-      case 'tool-start':
-        row = appendToolActivity(traceBody(el.root), ev.text, ev.isAction, ev.name);
-        maybeScroll();
-        break;
-      case 'tool-done':
-        settleToolActivity(row, ev.text, ev.ok);
-        if (ev.image) attachShotThumbnail(row, ev.image); // 定稿会重写文字节点，缩略图要在它之后挂
-        if (ev.name === 'run_javascript') attachCodeDetail(row, ev.args, ev.content);
-        maybeScroll();
-        break;
-      case 'next-round':
-        reasoning = null;
-        newSegment();
-        maybeScroll();
-        break;
-      case 'final':
-        turnError = ev.error;
-        console.info('[回合统计]', ev.stats); // 工具轮数、失败原因与点击无效的分布，前后对比用
-        if (ev.message._truncated) appendNote(el.root, t('ui.noteTruncated'));
-        if (ev.message._error) {
-          showErrorIn(el.root, ev.message._error);
-        } else if (!ev.message.content && !ev.aborted) {
-          seg.textContent = '';
-          const note = document.createElement('p');
-          note.className = 'md-note';
-          note.textContent = t('ui.emptyReply');
-          seg.appendChild(note);
-        }
-        finalizeAssistant(el, ev.message, seg, messages);
-        break;
+  try {
+    for await (const ev of events) {
+      switch (ev.type) {
+        case 'request':
+          console.log('[发送内容]', ev.messages); // 验收依据：控制台可核对脱敏后的实际发送内容
+          break;
+        case 'reasoning':
+          thinking.remove(); // 思考过程块的摘要行接替「思考中」指示
+          if (!reasoning) {
+            reasoning = createReasoning('', true);
+            seg.before(reasoning);
+          }
+          reasoning.lastElementChild.textContent = ev.content;
+          maybeScroll();
+          break;
+        case 'delta':
+          thinking.remove(); // 首字到达即撤掉「思考中」指示
+          if (reasoning) settleReasoning(reasoning, false);
+          pending = ev.content;
+          if (!rafId) rafId = requestAnimationFrame(render);
+          break;
+        case 'segment':
+          if (rafId) cancelAnimationFrame(rafId);
+          rafId = 0;
+          thinking.remove();
+          if (reasoning) settleReasoning(reasoning, false);
+          seg.innerHTML = ev.content ? renderMarkdown(ev.content) : '';
+          break;
+        case 'calibration':
+          state.ctx.calib = { profileId: profile.id, ratio: ev.ratio };
+          break;
+        case 'degraded':
+          if (ev.what === 'tools') state.toolsBroken = true; // 本会话此后不再带 tools
+          appendNote(el.root, t(ev.what === 'tools' ? 'ui.noteToolsDegraded' : 'ui.noteImageDegraded'));
+          break;
+        case 'tool-round':
+          // 本段正文只是中途说明，与随后的活动行一起收进过程时间轴；空段不留
+          moveSegmentToTrace(el.root, seg, reasoning);
+          break;
+        case 'tool-start':
+          row = appendToolActivity(traceBody(el.root), ev.text, ev.isAction, ev.name);
+          maybeScroll();
+          break;
+        case 'tool-done':
+          settleToolActivity(row, ev.text, ev.ok);
+          if (ev.image) attachShotThumbnail(row, ev.image); // 定稿会重写文字节点，缩略图要在它之后挂
+          if (ev.name === 'run_javascript') attachCodeDetail(row, ev.args, ev.content);
+          maybeScroll();
+          break;
+        case 'next-round':
+          reasoning = null;
+          newSegment();
+          maybeScroll();
+          break;
+        case 'final':
+          console.info('[回合统计]', ev.stats); // 工具轮数、失败原因与点击无效的分布，前后对比用
+          if (ev.message._truncated) appendNote(el.root, t('ui.noteTruncated'));
+          if (ev.message._error) {
+            showErrorIn(el.root, ev.message._error);
+          } else if (!ev.message.content && !ev.aborted) {
+            seg.textContent = '';
+            const note = document.createElement('p');
+            note.className = 'md-note';
+            note.textContent = t('ui.emptyReply');
+            seg.appendChild(note);
+          }
+          finalizeAssistant(el, ev.message, seg, messages);
+          break;
+      }
     }
+  } catch (err) {
+    // 回合编排或上面画界面时意外抛错：tool 链已由 core 补齐（closeToolChain），这里收住界面，
+    // 在消息流里留一行错误，过程时间轴保持展开
+    console.error('[回合异常]', err);
+    if (rafId) cancelAnimationFrame(rafId);
+    thinking.remove();
+    showErrorIn(el.root, describeError(err));
+  } finally {
+    // 回合结束：调试通道断开附加，浏览器顶部的「正在调试」横幅随之消失；
+    // 出错也要走到这里，否则发送按钮一直停在进行中、横幅一直挂着
+    if (drivers.cdp) await drivers.cdp.release();
+    state.abortController = null;
+    state.ui.phase = 'idle';
+    updateComposer();
   }
 
-  // 回合结束：调试通道断开附加，浏览器顶部的「正在调试」横幅随之消失
-  if (drivers.cdp) await drivers.cdp.release();
-  state.abortController = null;
-  state.ui.phase = 'idle';
-  updateComposer();
-  // 已经超窗报错就不必再弹一条「快满了」：错误文案里已经说了该怎么办
-  if (isContextOverflow(turnError)) state.ctx.warned = 'high';
+  // 回合进行中点了「新对话」：本回合落进原来那段会话的记录，新会话的状态一概不碰。
+  // 中止后还在收尾的那个动作可能已把它看到的页面写进 state.page（页面胶囊随之出现），
+  // 这里恢复成新会话的初始状态；此前发送按钮一直锁着，没有别的操作能合法地写它
+  if (!isCurrentConversation(conv)) {
+    state.page = initialPage();
+    updateContextChip();
+    await persistSession(conv);
+    return;
+  }
+
   checkContextUsage();
   maybeScroll();
 
@@ -1380,6 +1417,11 @@ async function handleSend() {
 
   state.ui.phase = 'streaming';
   updateComposer();
+  // 中止槽位从这一刻起就位：等页面就位最长要几秒，按钮已经是「停止」，这期间点它或点「新对话」
+  // 都要拦得住——否则这条消息照样发出，点了「新对话」的还会落进新会话
+  state.abortController = new AbortController();
+  const signal = state.abortController.signal;
+  const conv = currentConversation();
   els.input.value = '';
   autoSizeInput();
   state.attachments = [];
@@ -1389,6 +1431,27 @@ async function handleSend() {
 
   // 每条消息都先同步一次页面：变了才带新内容，没变什么都不带（详见 core/page-sync.js）
   const sync = await syncPageForSend();
+  if (signal.aborted) {
+    // 消息还没发出：文字与附图放回输入区（等待期间又写了新草稿就不覆盖）。
+    // 点的是「新对话」时，刚读到的页面不属于新会话，页面胶囊随之归零
+    if (!els.input.value) {
+      els.input.value = inputText;
+      autoSizeInput();
+    }
+    if (!state.attachments.length) {
+      state.attachments = images;
+      renderAttachTray();
+    }
+    if (!isCurrentConversation(conv)) {
+      state.page = initialPage();
+      updateContextChip();
+    }
+    els.welcome.hidden = state.messages.length > 0;
+    state.abortController = null;
+    state.ui.phase = 'idle';
+    updateComposer();
+    return;
+  }
   const { content, sentPage } = composeSendContent(inputText, state.page, state.sentPage, sync);
   state.sentPage = sentPage; // 记下「模型已经看到的页面」，下一条消息以它为基准比对
 
@@ -1444,10 +1507,11 @@ async function runCompact(instruction = '') {
   maybeScroll();
 
   const profile = activeProfile(state.config);
+  const conv = currentConversation(); // 与回合同理：压缩进行中点了「新对话」，结果归原来那段会话
   const res = await requestCompaction({
     instruction,
-    messages: state.messages,
-    compact: state.compact,
+    messages: conv.messages,
+    compact: conv.compact,
     profile,
     signal,
     onRequest: (requestMessages) => console.log('[发送内容]', requestMessages),
@@ -1457,6 +1521,13 @@ async function runCompact(instruction = '') {
   state.abortController = null;
   state.ui.phase = 'idle';
   updateComposer();
+
+  // 摘要返回与点「新对话」只差一瞬时，中止赶不上：摘要存进原会话的记录，不写进新会话，
+  // 否则新会话的第一次请求就带着上一段对话的摘要
+  if (!isCurrentConversation(conv)) {
+    if (res.ok) await persistSession({ ...conv, compact: res.compact, sentPage: initialSentPage() });
+    return;
+  }
 
   // 失败一律放弃本次压缩：原上下文原封不动，对话照常继续（中止时不报错）
   if (!res.ok) {
@@ -1515,13 +1586,14 @@ function handleNewChat() {
   state.sentPage = initialSentPage();
   state.compact = null;  // 压缩边界与摘要同为会话属性，随会话清空
   state.skillId = null; // 技能是会话属性，随会话清空
-  // 会话身份清空：旧会话已在每个回合收尾时落库，这里只是让下一段另起一条记录
+  // 会话身份清空：旧会话已在每个回合收尾时落库（进行中的回合收尾时落进它自己的记录），
+  // 这里只是让下一段另起一条记录
   state.sessionId = null;
   state.sessionCreatedAt = 0;
   resetContextMeter();
   state.suggest.items = [];
   state.suggest.dismissed.clear(); // 「本会话不再建议」的记忆也随会话清空
-  els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone, .ctx-warn').forEach((m) => m.remove());
+  els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone').forEach((m) => m.remove());
   els.welcome.hidden = false;
   updateContextChip();
   renderSkillChip();
@@ -1650,9 +1722,8 @@ async function handleImportSettings(file) {
 // 下一条消息若换了页还会再带一份页面全文，这里测不到——从 70% 起提醒正是给它留的余量。
 
 function resetContextMeter() {
-  state.ctx.warned = 'ok';
   state.ctx.usage = null;
-  els.chat.querySelectorAll('.ctx-warn').forEach((n) => n.remove());
+  renderContextMeter();
 }
 
 // 按下一次普通请求的形态估算（与回合里的请求同一份判定，见 core/agent.js）
@@ -1671,31 +1742,21 @@ function measureContext() {
 }
 
 function checkContextUsage() {
-  const usage = hasUserInput(state.messages) ? measureContext() : null;
-  state.ctx.usage = usage;
-  if (!usage || LEVEL_RANK[usage.level] <= LEVEL_RANK[state.ctx.warned]) return;
-  state.ctx.warned = usage.level;
-  appendContextWarning(usage);
+  state.ctx.usage = hasUserInput(state.messages) ? measureContext() : null;
+  renderContextMeter();
 }
 
-// 提醒条：只留最新一条，自带「压缩」按钮（与「+」菜单、/compact 走同一个入口）
-function appendContextWarning(usage) {
-  els.chat.querySelectorAll('.ctx-warn').forEach((n) => n.remove());
-  const row = document.createElement('div');
-  row.className = `msg-note ctx-warn${usage.level === 'high' ? ' high' : ''}`;
-  const text = document.createElement('span');
+// 用量提示：过约 70% 起，顶部栏下方右对齐一行小字加「压缩」（与「+」菜单、/compact 走同一个入口），
+// 悬停看完整说明；不放进消息区，免得与右对齐的用户气泡抢位置。每次估算都按当前用量重画
+function renderContextMeter() {
+  const usage = state.ctx.usage;
+  els.ctxMeter.hidden = !usage || usage.level === 'ok';
+  if (els.ctxMeter.hidden) return;
+  els.ctxMeter.classList.toggle('high', usage.level === 'high');
+  els.ctxMeterText.textContent = t('ui.ctxMeter', { pct: usage.pct });
   const key = usage.level !== 'high' ? 'ui.ctxWarn' : usage.pct >= 100 ? 'ui.ctxOver' : 'ui.ctxHigh';
-  text.textContent = t(key, {
-    pct: usage.pct, used: formatTokens(usage.used), total: formatTokens(usage.window),
-  });
-  const btn = document.createElement('button');
-  btn.type = 'button';
-  btn.className = 'ctx-warn-btn';
-  btn.textContent = t('ui.ctxCompactNow');
-  btn.disabled = state.ui.phase !== 'idle';
-  btn.addEventListener('click', () => runCompact());
-  row.append(text, btn);
-  els.chat.appendChild(row);
+  els.ctxMeter.title = t(key, { pct: usage.pct, used: formatTokens(usage.used), total: formatTokens(usage.window) });
+  els.ctxMeterBtn.disabled = state.ui.phase !== 'idle';
 }
 
 /* ========== 历史会话 ========== */
@@ -1707,30 +1768,46 @@ function appendContextWarning(usage) {
 //     同页未变则什么都不带、换了页自动携带新全文，现有机制无需为历史开特例。
 //   - 旧 ref 失效属预期（与 SPA 重渲染过期同一情形），模型经 list_elements 自纠。
 
-// 当前会话落库。落库失败不打断对话——会话仍在内存里，但要在消息流里说一声：
-// 用户以为已经存进历史，关掉侧边栏才发现找不回来，那就晚了。
-async function persistSession() {
-  if (!hasUserInput(state.messages)) return; // 没有用户消息的会话不保存
+// 当前会话：身份与随会话落库的属性。回合与压缩在开始时各取一份，进行中点了「新对话」也知道结果归谁
+function currentConversation() {
+  return {
+    messages: state.messages, sentPage: state.sentPage, skillId: state.skillId, compact: state.compact,
+    sessionId: state.sessionId, createdAt: state.sessionCreatedAt,
+  };
+}
+
+// 取的那一份仍是眼前这段会话：「新对话」与载入历史都会换掉消息数组
+const isCurrentConversation = (conv) => conv.messages === state.messages;
+
+// 会话落库，缺省是当前会话。落库失败不打断对话——会话仍在内存里，但要在消息流里说一声：
+// 用户以为已经存进历史，关掉侧边栏才发现找不回来，那就晚了。已经换走的会话只记日志，
+// 那行提示出现在新会话里说不清是哪一段。
+async function persistSession(conv = currentConversation()) {
+  if (!hasUserInput(conv.messages)) return; // 没有用户消息的会话不保存
   const now = Date.now();
-  if (!state.sessionId) {
-    state.sessionId = newSessionId();
-    state.sessionCreatedAt = now;
+  if (!conv.sessionId) {
+    conv.sessionId = newSessionId();
+    conv.createdAt = now;
+    if (isCurrentConversation(conv)) {
+      state.sessionId = conv.sessionId;
+      state.sessionCreatedAt = now;
+    }
   }
   const record = buildSessionRecord({
-    id: state.sessionId,
-    createdAt: state.sessionCreatedAt,
+    id: conv.sessionId,
+    createdAt: conv.createdAt,
     updatedAt: now,
-    messages: state.messages,
-    sentPage: state.sentPage,
-    skillId: state.skillId,
-    compact: state.compact,
+    messages: conv.messages,
+    sentPage: conv.sentPage,
+    skillId: conv.skillId,
+    compact: conv.compact,
   });
   try {
     await historyStore.save(record);
   } catch (err) {
     console.warn('[历史会话] 保存失败', err);
-    if (state.saveWarnedFor !== state.sessionId) {
-      state.saveWarnedFor = state.sessionId;
+    if (isCurrentConversation(conv) && state.saveWarnedFor !== conv.sessionId) {
+      state.saveWarnedFor = conv.sessionId;
       appendFlowError(t(err instanceof HistoryTooLargeError ? 'ui.historySaveTooLarge' : 'ui.historySaveFailed'));
       maybeScroll();
     }
@@ -1811,7 +1888,7 @@ async function loadSession(id) {
   state.suggest.items = [];
   state.suggest.dismissed.clear();
 
-  els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone, .ctx-warn').forEach((m) => m.remove());
+  els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone').forEach((m) => m.remove());
   els.welcome.hidden = state.messages.length > 0;
   replayConversation(state.messages, state.compact);
   // 恢复的会话可能已经很长：当场测一次，快满就立刻提醒
@@ -2408,6 +2485,9 @@ function bindEvents() {
       setTimeout(() => { btn.textContent = t('md.download'); }, 1200);
     }
   });
+
+  // 用量提示上的「压缩」
+  els.ctxMeterBtn.addEventListener('click', () => runCompact());
 
   // 技能 chip 的 ✕：摘除会话级技能
   els.skillChipRemove.addEventListener('click', () => setSkill(null));

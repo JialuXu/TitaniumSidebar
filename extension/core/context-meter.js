@@ -87,9 +87,6 @@ export function contextUsage(estimated, { ratio = 1, window = DEFAULT_CONTEXT_WI
   };
 }
 
-/** 档位的先后，外壳据此判断「是否升档」（同一档只提醒一次） */
-export const LEVEL_RANK = { ok: 0, warn: 1, high: 2 };
-
 /** token 数的简写：12345 → 12K；不足 1000 原样 */
 export function formatTokens(n) {
   return n >= 1000 ? `${Math.round(n / 1000)}K` : String(Math.max(0, Math.round(n || 0)));

@@ -1,4 +1,4 @@
-// 高风险动作的预检与执行时复验（验收标准第 14 条）
+// 高风险动作的预检与执行时复验（验收标准第 14、49 条）
 //
 // inspect 只读页面：不滚动、不聚焦、不派发事件；报出动作实际触发什么（点击、回车提交、回车发出）、
 // 触发控件叫什么、所在对话框或表单写了什么。批准后的执行载荷带 expect，指纹对不上时一个事件都不发。
@@ -147,6 +147,17 @@ describe('执行前确认的预检（真实 DOM）', { skip: !playwright && '未
     assert.deepEqual(classifyAction(del).risks, ['delete']);
   });
 
+  test('可排序的表头不是命令：「发布时间」点了只排序，不确认；表头里的按钮照常确认', async () => {
+    for (const id of ['th-time', 'th-order-sort']) {
+      const info = await inspectClick(id);
+      assert.equal(info.command, false, id);
+      assert.equal(classifyAction(info).required, false, id);
+    }
+    const del = await inspectClick('th-del');
+    assert.equal(del.command, true);
+    assert.deepEqual(classifyAction(del).risks, ['delete']);
+  });
+
   test('编号过期时预检与执行同样报 stale', async () => {
     const ref = await refFor('ok');
     assert.deepEqual(await inject(page, performAction, { action: 'inspect', of: 'click', ref, session: 'old' }), { ok: false, reason: 'stale' });
@@ -243,6 +254,51 @@ describe('执行前确认的预检（真实 DOM）', { skip: !playwright && '未
     await page.evaluate(() => { document.getElementById('frame').srcdoc = "<input id='renewed-input' placeholder='备注'>"; });
     await page.frameLocator('#frame').locator('#renewed-input').click();
     assert.deepEqual(await run({ action: 'click', ref, expect: print }), { ok: false, reason: 'changed' });
+  });
+
+  /* —— 声明不可逆的选择与输入（第 49 条） —— */
+
+  const inspectAs = async (of, id) => run({ action: 'inspect', of, ref: await refFor(id) });
+  const valueOf = (id) => page.evaluate(`document.getElementById(${JSON.stringify(id)}).value`);
+
+  test('第 49 条：选择与输入的预检只读，名字取 <label for>；密码框标记为不显示内容', async () => {
+    await events();
+    const before = await pageState();
+    const verdict = await inspectAs('select', 'verdict');
+    assert.deepEqual([verdict.of, verdict.via, verdict.name, verdict.secret], ['select', 'none', '审批结果', false]);
+    assert.equal(classifyAction(verdict).required, false, '规则不看输入与选择，只有声明会让它确认');
+    assert.equal(classifyAction(verdict, { declared: true }).required, true);
+    const pin = await inspectAs('input', 'pin');
+    assert.deepEqual([pin.name, pin.secret], ['交易密码', true]);
+    assert.equal((await inspectAs('input', 'memo')).name, 'memo', '包住控件的 label 不取，退回 name 属性');
+    assert.deepEqual(await pageState(), before);
+    assert.deepEqual(await events(), []);
+  });
+
+  test('第 49 条：选择：等待确认期间下拉的名字变了，带 expect 不改值；重新预检后照常选中', async () => {
+    const ref = await refFor('verdict');
+    const { print } = await inspectAs('select', 'verdict');
+    await page.evaluate("document.getElementById('verdict-label').textContent = '批量审批结果'");
+    assert.deepEqual(await run({ action: 'select', ref, option: '驳回', expect: print }), { ok: false, reason: 'changed' });
+    assert.equal(await valueOf('verdict'), '通过');
+    const fresh = await inspectAs('select', 'verdict');
+    assert.equal((await run({ action: 'select', ref, option: '驳回', expect: fresh.print })).ok, true);
+    assert.equal(await valueOf('verdict'), '驳回');
+  });
+
+  test('第 49 条：输入：等待确认期间用户动过页面，带 expect 的输入与调试通道的聚焦都不执行', async () => {
+    const ref = await refFor('memo');
+    const { print } = await inspectAs('input', 'memo');
+    await page.click('#amount');
+    await page.keyboard.type('5');
+    await events();
+    assert.deepEqual(await run({ action: 'input', ref, text: '已核对', expect: print }), { ok: false, reason: 'touched' });
+    assert.deepEqual(await run({ action: 'focus', ref, select: true, of: 'input', expect: print }), { ok: false, reason: 'touched' });
+    assert.equal(await valueOf('memo'), '');
+    assert.deepEqual(await events(), [], '聚焦也没发生');
+    const fresh = await inspectAs('input', 'memo');
+    assert.equal((await run({ action: 'input', ref, text: '已核对', expect: fresh.print })).ok, true);
+    assert.equal(await valueOf('memo'), '已核对');
   });
 
   test('回车：焦点换了一个输入框，带 expect 的按键与按键前的 probe 都不执行', async () => {

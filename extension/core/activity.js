@@ -9,7 +9,24 @@
 import { t } from './i18n.js';
 
 // 经执行前确认的工具，与确认没有通过时的定稿文案
-const GUARDED_TOOLS = { click_element: 1, press_key: 1, batch_actions: 1 };
+const GUARDED_TOOLS = {
+  click_element: 1, press_key: 1, input_text: 1, select_option: 1, batch_actions: 1,
+  navigate: 1, open_tab: 1, close_tab: 1,
+};
+
+// 确认没有通过的那一步叫什么：活动行写「点击 [12]：你已拒绝，未执行」这样的一句
+function guardedWhat(name, a, data, ref) {
+  switch (name) {
+    case 'batch_actions': return t('act.what.step', { n: (data.done ?? 0) + 1 });
+    case 'press_key': return t('act.what.key', { key: a.key || '' });
+    case 'input_text': return t('act.what.input', { ref });
+    case 'select_option': return t('act.what.select', { ref });
+    case 'navigate': return t('act.what.navigate', { url: a.url || '' });
+    case 'open_tab': return t('act.what.openTab', { url: a.url || '' });
+    case 'close_tab': return t('act.what.closeTab');
+    default: return t('act.what.click', { ref });
+  }
+}
 const GUARD_TEXT = {
   denied: 'act.guard.denied', changed: 'act.guard.changed', touched: 'act.guard.touched',
   unconfirmed: 'act.guard.unconfirmed', aborted: 'act.guard.aborted',
@@ -30,10 +47,7 @@ export function describeToolActivity(name, args, phase, data = {}) {
   if (phase === 'fail' && data.reason === 'not-registered') return t('act.notRegistered', { name });
   // 执行前确认没有通过（core/action-guard.js）：同样什么都没做，说清是拒绝、页面变了、用户动过页面还是停止
   if (phase === 'fail' && GUARD_TEXT[data.reason] && GUARDED_TOOLS[name]) {
-    const what = name === 'batch_actions' ? t('act.what.step', { n: (data.done ?? 0) + 1 })
-      : name === 'press_key' ? t('act.what.key', { key: a.key || '' })
-        : t('act.what.click', { ref });
-    return t(GUARD_TEXT[data.reason], { what });
+    return t(GUARD_TEXT[data.reason], { what: guardedWhat(name, a, data, ref) });
   }
   switch (name) {
     /* —— 感知类 —— */

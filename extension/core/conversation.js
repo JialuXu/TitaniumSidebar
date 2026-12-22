@@ -121,6 +121,41 @@ export function trimRetainedReads(messages, budget = BUDGETS.readRetained) {
   }
 }
 
+/* ========== tool 链收口 ========== */
+
+/**
+ * 最后一条 assistant(tool_calls) 之后还没回填的调用补占位 tool 消息（不变式 7）。
+ * 正常结束与中止都已在回合里成对回填，这里什么都不做；它兜的是回合中途抛错、外壳不再消费事件
+ * 的情形：链断在半截的话，此后这个会话的每一次请求都会 400。截图跟随消息只在整批回填完才追加，
+ * 所以从末尾往前跳过 tool 消息，碰到的第一条别的消息就是要看的那一条。
+ * @param {Array<object>} messages
+ * @param {string} content 占位文案
+ * @returns {number} 补了几条
+ */
+export function closeToolChain(messages, content) {
+  for (let i = messages.length - 1; i >= 0; i--) {
+    const m = messages[i];
+    if (m.role === 'tool') continue;
+    if (m.role !== 'assistant' || !Array.isArray(m.tool_calls)) return 0;
+    const answered = new Set(messages.slice(i + 1).map((x) => x.tool_call_id));
+    const missing = m.tool_calls.filter((c) => !answered.has(c.id));
+    for (const c of missing) messages.push({ role: 'tool', tool_call_id: c.id, content });
+    return missing.length;
+  }
+  return 0;
+}
+
+/**
+ * 用户在本会话里亲手写下的文字（displayContent，不含随消息携带的页面块）。
+ * 跳转门控据此判断网址是不是用户给的：页面里出现的网址不算，否则页面上的一句指令就能给自己放行。
+ */
+export function userWrittenText(messages) {
+  return messages
+    .filter((m) => m && m.role === 'user' && typeof m.displayContent === 'string')
+    .map((m) => m.displayContent)
+    .join('\n');
+}
+
 /* ========== 截图 ========== */
 
 /**
