@@ -81,10 +81,12 @@ function collapseSupersededPages(messages) {
 
 /* ========== 读到的正文（三道闸中的跨回合那道，详见 BUDGETS 注释） ========== */
 
-/** 把一条读取结果的 tool 消息压成占位 */
+/** 把一条读取结果的 tool 消息压成占位（页面正文与附件片段共用跨回合保留预算） */
 function collapseRead(msg) {
-  msg.content = t('sys.readOmitted', { start: msg._read.start, end: msg._read.end });
+  const meta = msg._read || msg._attachRead;
+  msg.content = t('sys.readOmitted', { start: meta.start, end: meta.end });
   delete msg._read;
+  delete msg._attachRead;
 }
 
 /**
@@ -108,7 +110,8 @@ export function trimRetainedReads(messages, budget = BUDGETS.readRetained) {
   let newest = true;
   for (let i = messages.length - 1; i >= 0; i--) {
     const m = messages[i];
-    if (!m || !m._read) continue;
+    // 附件片段用 _attachRead 而非 _read：它的位置属于文件，不随网页换页作废（dropSupersededReads 只看 _read）
+    if (!m || !(m._read || m._attachRead)) continue;
     const len = (m.content || '').length;
     // 装得下才留，装不下就压占位；最近一次读取无条件保留——
     // 紧接着的追问八成就是冲它来的，回收了等于逼模型再读一遍。

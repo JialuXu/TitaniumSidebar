@@ -6,7 +6,7 @@
 //
 // 协议（与 extension/sandbox-host.js 对应，targetOrigin 只能写 '*'：本页的源是 null）：
 //   本页 → 宿主  { type: 'ready' }                                   加载完成
-//   宿主 → 本页  { type: 'run', id, runner, code, tables, timeoutMs, strings }
+//   宿主 → 本页  { type: 'run', id, runner, code, tables, fileTables, timeoutMs, strings }
 //   宿主 → 本页  { type: 'cancel', id }                              用户点了停止
 //   本页 → 宿主  { id, stdout, stderr, exitCode } | { id, timedOut: true } | { id, error }
 'use strict';
@@ -69,7 +69,7 @@ addEventListener('message', (e) => {
     ev.preventDefault();
     reply(id, { error: ev.message || 'worker error' });
   };
-  worker.postMessage({ code: msg.code, tables: msg.tables, strings: msg.strings });
+  worker.postMessage({ code: msg.code, tables: msg.tables, fileTables: msg.fileTables, strings: msg.strings });
 });
 
 parent.postMessage({ type: 'ready' }, '*');

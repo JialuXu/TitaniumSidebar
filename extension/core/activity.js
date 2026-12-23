@@ -90,6 +90,10 @@ export function describeToolActivity(name, args, phase, data = {}) {
       if (phase === 'run') return t('act.html.run', { ref });
       if (phase === 'fail') return t('act.html.fail', { ref });
       return t('act.html.done', { ref, name: named });
+    case 'read_attachment':
+      if (phase === 'run') return t('act.attachRead.run');
+      if (phase === 'fail') return t('act.attachRead.fail');
+      return t('act.attachRead.done', { name: data.name || '', start: data.start ?? 0, end: data.end ?? 0 });
     case 'wait_for_page':
       if (phase === 'run') return t('act.wait.run');
       if (phase === 'fail') return t('act.wait.fail');

@@ -303,6 +303,40 @@ body {
 
 .msg-user-image:hover { border-color: var(--accent); }
 
+/* 已发出消息的文件附件胶囊：位于气泡上方右对齐 */
+.msg-user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 90%;
+  margin-bottom: 4px;
+}
+
+.msg-user-files:last-child { margin-bottom: 0; }
+
+.msg-file-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  max-width: 220px;
+  padding: 4px 9px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+  line-height: 1.3;
+}
+
+.msg-file-chip svg { flex-shrink: 0; color: var(--accent); }
+
+.file-chip-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
 /* 大图查看层：铺满面板的暗底，图片居中、按面板大小缩放；点任意处或 Esc 关闭 */
 .image-viewer {
   position: fixed;
@@ -987,6 +1021,24 @@ body {
 }
 
 .attach-remove:hover { color: var(--negative); border-color: var(--negative); }
+
+/* 输入卡片里的文件附件草稿胶囊：与图片缩略图同排 */
+.attach-file-item {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  max-width: 190px;
+  padding: 5px 22px 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: 11px;
+}
+
+.attach-file-item svg { flex-shrink: 0; margin-right: 5px; color: var(--accent); }
+
+.attach-file-item.parsing { color: var(--text-3); }
 
 /* 「+」功能菜单：按钮 + 向上弹出的菜单，锚定在输入卡片左侧 */
 .composer-tools {
