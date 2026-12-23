@@ -16,6 +16,7 @@ import {
 } from './conversation.js';
 import { buildCompactState } from './compact.js';
 import { estimateTokens, calibrationRatio, contextUsage } from './context-meter.js';
+import { attachmentCapabilities, formatAttachmentCatalog } from './attachments.js';
 
 /* ========== 错误文案 ========== */
 
@@ -87,15 +88,21 @@ function sleep(ms, signal) {
  * @param {boolean} [o.withinRounds] 工具轮数还没到上限
  * @returns {{ caps: object, tools: Array<object>|undefined, registered: Set<string> }}
  */
-export function requestShape({ profile, actionsEnabled, skillId, toolsBroken, perceivable, withinRounds = true }) {
-  const useTools = !toolsBroken && (perceivable || Boolean(actionsEnabled)) && withinRounds;
+export function requestShape({ profile, actionsEnabled, skillId, toolsBroken, perceivable, withinRounds = true, files = null, mask = null }) {
+  const fcap = attachmentCapabilities(files);
+  // 会话里有附件时，即使当前页不可读且没开页面操作也注册 tools：用户可能在 chrome:// 或浏览器 PDF 查看器里问刚上传的表格
+  const useTools = !toolsBroken && (perceivable || Boolean(actionsEnabled) || fcap.hasAttachments) && withinRounds;
   const vision = useTools && Boolean(profile && profile.visionEnabled);
   const actions = useTools && Boolean(actionsEnabled);
-  const tools = useTools ? buildToolDefs({ vision, actions }) : undefined;
+  const maskFn = mask || ((s) => s);
+  const attachments = useTools && fcap.hasAttachments ? formatAttachmentCatalog(files, maskFn) : '';
+  const fileTables = Boolean(useTools && fcap.hasSheets);
+  const tools = useTools ? buildToolDefs({ vision, actions, attachments: fcap.hasAttachments, fileTables }) : undefined;
   return {
     caps: {
       tools: useTools, vision, actions, skill: skillId || null,
       imageInput: Boolean(profile && profile.visionEnabled),
+      attachments, fileTables,
     },
     tools,
     // 本次请求实际注册的工具名：执行前逐个对照，开关与轮数上限才真正管得住（见 dispatchToolCall）
@@ -110,8 +117,8 @@ export function requestShape({ profile, actionsEnabled, skillId, toolsBroken, pe
  * @param {object} o requestShape 的入参（不含 perceivable）+ messages / compact / ratio
  * @param {number} [o.ratio] 该接口套的校准系数，缺省 1
  */
-export function measureNextRequest({ messages, compact, profile, actionsEnabled, skillId, toolsBroken, ratio = 1 }) {
-  const { caps, tools } = requestShape({ profile, actionsEnabled, skillId, toolsBroken, perceivable: true });
+export function measureNextRequest({ messages, compact, profile, actionsEnabled, skillId, toolsBroken, ratio = 1, files = null, mask = null }) {
+  const { caps, tools } = requestShape({ profile, actionsEnabled, skillId, toolsBroken, perceivable: true, files, mask });
   const chain = buildRequestMessages(caps, messages, compact);
   return contextUsage(estimateTokens(chain, tools), { ratio, window: profile.contextWindow });
 }
@@ -194,7 +201,7 @@ function countCall(stats, name, isAction, meta) {
  */
 export async function* runAgentTurn({
   messages, provider, profile, actionsEnabled, skillId, toolsBroken, perceivable, compact, sentPage, signal,
-  retryDelays = RETRY_DELAYS,
+  retryDelays = RETRY_DELAYS, files = null,
 }) {
   const roundLimit = actionsEnabled ? MAX_ACTION_ROUNDS : MAX_TOOL_ROUNDS;
   // 本回合的读取账本 + 「模型手里那份页面」的基准。基准取 sentPage 而不是当前页面：
@@ -203,7 +210,7 @@ export async function* runAgentTurn({
   // 用户亲手写下的文字给跳转门控用：去往用户提过的网站不必再确认（回合里用户插不进新消息，取一次即可）
   const turn = {
     readChars: 0, url: sentPage.url, textTotal: sentPage.textTotal || 0, signal,
-    userText: userWrittenText(messages),
+    userText: userWrittenText(messages), files: files || {},
   };
   const aborted = () => Boolean(signal && signal.aborted);
   let rounds = 0;             // 已完成的工具轮数
@@ -216,6 +223,7 @@ export async function* runAgentTurn({
       const { caps, tools, registered } = requestShape({
         profile, actionsEnabled, skillId, toolsBroken: broken,
         perceivable: perceivable(), withinRounds: rounds < roundLimit,
+        files: turn.files, mask: provider.mask,
       });
       const requestMessages = buildRequestMessages(caps, messages, compact);
       yield { type: 'request', messages: requestMessages, tools };

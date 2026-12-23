@@ -11,6 +11,9 @@ import { runAgentTurn, requestCompaction, measureNextRequest, describeError } fr
 import { describeTrace } from './core/activity.js';
 import { annotateScreenshot } from './core/annotate.js';
 import { prepareImage, MAX_IMAGES, MAX_FILE_BYTES } from './core/images.js';
+import {
+  parseAttachment, mergeSessionFiles, formatAttachmentBrief, MAX_FILES_PER_MESSAGE, MAX_FILE_SIZE_BYTES,
+} from './core/attachments.js';
 import { BUDGETS, cleanTitle } from './core/format.js';
 import { maskSensitive } from './core/masker.js';
 import { hasUserInput, lastTurnHasWrites, rewindLastTurn } from './core/conversation.js';
@@ -71,6 +74,12 @@ const state = {
   // attachJob 是规整的排队链：发送前等它走完，刚粘贴就回车也不会把图落下
   attachments: [],
   attachJob: Promise.resolve(),
+  // 输入区待发送的非图片文件草稿（解析后的数据挂在 item.parsed 上，随下一条消息并入 state.files）；
+  // 与图片草稿一样：「新对话」与切换历史会话不清空未发出的草稿
+  pendingFiles: [],
+  // 会话级附件提取数据：{ [id]: { id, name, kind, text?|sheets?, ... } }，随会话落库 record.files；
+  // 历史恢复时整体替换，回合开始时随 currentConversation 捕获（不变式 4）
+  files: {},
   page: initialPage(),           // 当前页面的最新快照（形状见 core/page-sync.js）
   // 模型「已经看到的页面」：每条消息发送前拿它与最新快照比对，决定是不带、带差异还是带全文。
   // 与 state.page 分开是必需的——AI 操作导致跳转时 state.page 已换成新页，
@@ -108,7 +117,7 @@ const els = {};
   'ctx-detail', 'ctx-detail-title', 'ctx-detail-url', 'ctx-detail-stats',
   'ctx-detail-outline', 'ctx-detail-text', 'ctx-meter', 'ctx-meter-text', 'ctx-meter-btn',
   'chat', 'welcome', 'config-hint', 'btn-goto-settings', 'input', 'btn-send',
-  'attach-tray', 'image-file', 'toast', 'image-viewer',
+  'attach-tray', 'image-file', 'doc-file', 'toast', 'image-viewer',
   'btn-plus', 'plus-menu',
   'skill-suggest', 'skill-chip', 'skill-chip-name', 'skill-chip-remove',
   'btn-history', 'history-pop', 'history-list', 'btn-clear-history',
@@ -664,8 +673,8 @@ const provider = {
   /* ---------- 代码执行 ---------- */
 
   // 不碰页面，因此不走标签页守卫：带 tables 时取表经 act 走一遍守卫，由 core 先取好再交过来
-  async runCode({ code, tables, timeoutMs, signal }) {
-    const res = await sandbox.run({ code, tables, timeoutMs, signal, strings: injectedStrings() });
+  async runCode({ code, tables, fileTables, timeoutMs, signal }) {
+    const res = await sandbox.run({ code, tables, fileTables, timeoutMs, signal, strings: injectedStrings() });
     if (res.crashed) throw new Error(t('sys.sandboxCrashed'));
     if (res.error) throw new Error(t('sys.sandboxFailed'));
     return res;
@@ -816,9 +825,27 @@ function maybeScroll() {
 }
 
 // 用户消息：附图是气泡上方的一排小方图（点开看大图）；只附图没写字的消息没有气泡
-function appendUserMessage(text, images = []) {
+const FILE_CHIP_ICON = '<svg viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><path d="M3 1.8h6.5L13 5.3v8.9H3z"/><path d="M9.2 1.8v3.7H13M5.5 8.5h5M5.5 11h5"/></svg>';
+
+function appendUserMessage(text, images = [], files = []) {
   const wrap = document.createElement('div');
   wrap.className = 'msg msg-user';
+  if (files && files.length) {
+    const row = document.createElement('div');
+    row.className = 'msg-user-files';
+    for (const f of files) {
+      const chip = document.createElement('span');
+      chip.className = 'msg-file-chip';
+      chip.title = f.name;
+      chip.innerHTML = FILE_CHIP_ICON; // 本地常量 SVG
+      const name = document.createElement('span');
+      name.className = 'file-chip-name';
+      name.textContent = f.name;
+      chip.appendChild(name);
+      row.appendChild(chip);
+    }
+    wrap.appendChild(row);
+  }
   if (images.length) {
     const row = document.createElement('div');
     row.className = 'msg-user-images';
@@ -940,6 +967,7 @@ function moveSegmentToTrace(root, seg, reasoning) {
 const TOOL_ICONS = {
   find_in_page: '<circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/>',
   read_page_text: '<path d="M2 4h6a4 4 0 0 1 4 4v12a3 3 0 0 0-3-3H2z"/><path d="M22 4h-6a4 4 0 0 0-4 4v12a3 3 0 0 1 3-3h7z"/>',
+  read_attachment: '<path d="M5 3h9a2 2 0 0 1 2 2v14H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2z"/><path d="M8 8h5M8 12h5M8 16h3"/>',
   list_elements: '<path d="M8 6h13M8 12h13M8 18h13"/><path d="M3 6h.01M3 12h.01M3 18h.01"/>',
   highlight_element: '<circle cx="12" cy="12" r="7"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/>',
   capture_screenshot: '<path d="M3 8a2 2 0 0 1 2-2h2l2-3h6l2 3h2a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/><circle cx="12" cy="13" r="3.5"/>',
@@ -1251,6 +1279,7 @@ async function runAgentLoop(el) {
     perceivable: () => state.page.status === 'ok',
     compact: conv.compact,
     sentPage: conv.sentPage,
+    files: conv.files,
     signal,
   });
 
@@ -1389,11 +1418,17 @@ async function syncPageForSend() {
 }
 
 async function handleSend() {
-  await state.attachJob; // 刚粘贴的图可能还在规整，等它进了托盘再取
+  // 刚粘贴/选择的附图与文件可能还在规整与解析，循环等到最新的 attachJob 链都落完再取
+  let job;
+  while (job !== state.attachJob) {
+    job = state.attachJob;
+    await job;
+  }
   if (state.ui.phase !== 'idle') return;
   const inputText = els.input.value.trim();
   const images = state.attachments;
-  if (!inputText && !images.length) return; // 只附图不写字也能发
+  const docDrafts = state.pendingFiles.filter((p) => p.status === 'ready' && p.parsed);
+  if (!inputText && !images.length && !docDrafts.length) return; // 只附图或只附文件不写字也能发
   if (!isConfigured()) {
     updateConfigHint();
     openSettings();
@@ -1425,6 +1460,9 @@ async function handleSend() {
   els.input.value = '';
   autoSizeInput();
   state.attachments = [];
+  // 只移出本次已就绪的草稿：避免误清等待解析期间新追加的文件
+  const takenKeys = new Set(docDrafts.map((d) => d.key));
+  state.pendingFiles = state.pendingFiles.filter((p) => !takenKeys.has(p.key));
   renderAttachTray();
   els.welcome.hidden = true;
   state.ui.autoScroll = true;
@@ -1438,10 +1476,9 @@ async function handleSend() {
       els.input.value = inputText;
       autoSizeInput();
     }
-    if (!state.attachments.length) {
-      state.attachments = images;
-      renderAttachTray();
-    }
+    if (!state.attachments.length) state.attachments = images;
+    if (!state.pendingFiles.length) state.pendingFiles = docDrafts;
+    renderAttachTray();
     if (!isCurrentConversation(conv)) {
       state.page = initialPage();
       updateContextChip();
@@ -1452,21 +1489,30 @@ async function handleSend() {
     updateComposer();
     return;
   }
-  const { content, sentPage } = composeSendContent(inputText, state.page, state.sentPage, sync);
+  // 文件附件全量数据并入会话附件表（带会话存储预算），消息里只放简短的 <附件> 摘要与轻量引用：
+  // 后续追问与 /compact 之后模型经工具按需读取，不必在每轮请求里重发文件全文
+  const merged = mergeSessionFiles(state.files, docDrafts.map((d) => d.parsed));
+  state.files = merged.files;
+  const briefInner = formatAttachmentBrief(merged.added, provider.mask);
+  const briefBlock = briefInner ? `<${t('tag.attachments')}>\n${briefInner}\n</${t('tag.attachments')}>` : '';
+  const inputForModel = briefBlock ? `${briefBlock}\n\n${inputText}` : inputText;
+  const { content, sentPage } = composeSendContent(inputForModel, state.page, state.sentPage, sync);
   state.sentPage = sentPage; // 记下「模型已经看到的页面」，下一条消息以它为基准比对
 
+  const fileRefs = merged.added.map((f) => ({ id: f.id, name: f.name }));
   const userMsg = {
     role: 'user',
     content,
     displayContent: inputText,
     ...(images.length ? { images } : {}),
+    ...(fileRefs.length ? { files: fileRefs } : {}),
     // 携带页面块的消息打标：下次全量读取后，更早的这些会被压成一行占位
     ...(sync.kind === 'full' || sync.kind === 'diff'
       ? { _page: sync.kind, _pageTitle: state.page.title }
       : {}),
   };
   state.messages.push(userMsg);
-  appendUserMessage(inputText, images);
+  appendUserMessage(inputText, images, fileRefs);
   const note = describeSyncNote(sync, truncateTitle(state.page.title));
   if (note) {
     userMsg._note = note; // 提示行随消息落库：历史回放时仍能看到「页面已切换」这类交代
@@ -1586,6 +1632,7 @@ function handleNewChat() {
   state.sentPage = initialSentPage();
   state.compact = null;  // 压缩边界与摘要同为会话属性，随会话清空
   state.skillId = null; // 技能是会话属性，随会话清空
+  state.files = {};     // 已发出的会话附件随会话清空（输入区未发出的草稿保留）
   // 会话身份清空：旧会话已在每个回合收尾时落库（进行中的回合收尾时落进它自己的记录），
   // 这里只是让下一段另起一条记录
   state.sessionId = null;
@@ -1736,6 +1783,8 @@ function measureContext() {
     actionsEnabled: state.config.actionsEnabled,
     skillId: state.skillId,
     toolsBroken: state.toolsBroken,
+    files: state.files,
+    mask: provider.mask,
     // 校准系数是分词器的属性，只对记下它的那套接口有效
     ratio: state.ctx.calib.profileId === profile.id ? state.ctx.calib.ratio : 1,
   });
@@ -1772,7 +1821,7 @@ function renderContextMeter() {
 function currentConversation() {
   return {
     messages: state.messages, sentPage: state.sentPage, skillId: state.skillId, compact: state.compact,
-    sessionId: state.sessionId, createdAt: state.sessionCreatedAt,
+    files: state.files, sessionId: state.sessionId, createdAt: state.sessionCreatedAt,
   };
 }
 
@@ -1801,6 +1850,7 @@ async function persistSession(conv = currentConversation()) {
     sentPage: conv.sentPage,
     skillId: conv.skillId,
     compact: conv.compact,
+    files: conv.files,
   });
   try {
     await historyStore.save(record);
@@ -1881,6 +1931,7 @@ async function loadSession(id) {
   state.messages = record.messages || [];
   state.sentPage = record.sentPage || initialSentPage();
   state.compact = record.compact || null; // 旧记录没有这一项，按未压缩处理
+  state.files = record.files || {};      // 会话附件提取数据随记录恢复，旧记录没有则为空
   state.page = initialPage(); // 页面胶囊归零：下一条消息照常重读并与 sentPage 比对
   state.sessionId = record.id;
   state.sessionCreatedAt = record.createdAt;
@@ -1964,7 +2015,7 @@ function replayConversation(messages, compact) {
     if (i === compactAt) appendFlowNote(t('ui.noteCompacted'));
     if (m.role === 'user' && m.displayContent !== undefined) {
       closeTurn(false);
-      appendUserMessage(m.displayContent, m.images);
+      appendUserMessage(m.displayContent, m.images, m.files);
       if (m._note) appendFlowNote(m._note);
       return;
     }
@@ -2036,10 +2087,10 @@ function visionOn() {
   return Boolean(activeProfile(state.config).visionEnabled);
 }
 
-// 托盘：每张一个缩略图 + ✕，全部 DOM 构造
+// 托盘：图片一个缩略图 + ✕，非图片文件一枚文件胶囊（图标 + 文件名 + ✕），全部 DOM 构造
 function renderAttachTray() {
   els.attachTray.innerHTML = '';
-  els.attachTray.hidden = !state.attachments.length;
+  els.attachTray.hidden = !(state.attachments.length || state.pendingFiles.length);
   state.attachments.forEach((url, i) => {
     const item = document.createElement('div');
     item.className = 'attach-item';
@@ -2057,6 +2108,27 @@ function renderAttachTray() {
       renderAttachTray();
     });
     item.append(img, del);
+    els.attachTray.appendChild(item);
+  });
+  state.pendingFiles.forEach((pf) => {
+    const item = document.createElement('div');
+    item.className = 'attach-file-item' + (pf.status === 'parsing' ? ' parsing' : '');
+    item.title = t('ui.fileChipTitle', { name: pf.name, size: formatFileSize(pf.size) });
+    item.innerHTML = FILE_CHIP_ICON;
+    const label = document.createElement('span');
+    label.className = 'file-chip-name';
+    label.textContent = pf.status === 'parsing' ? `${pf.name} (${t('ui.fileParsing')})` : pf.name;
+    const del = document.createElement('button');
+    del.type = 'button';
+    del.className = 'attach-remove';
+    del.textContent = '✕';
+    del.title = t('ui.fileRemove');
+    del.setAttribute('aria-label', t('ui.fileRemove'));
+    del.addEventListener('click', () => {
+      state.pendingFiles = state.pendingFiles.filter((x) => x.key !== pf.key);
+      renderAttachTray();
+    });
+    item.append(label, del);
     els.attachTray.appendChild(item);
   });
 }
@@ -2089,6 +2161,68 @@ function addImages(files) {
     if (notes.length) showToast(notes.join('\n'));
   });
   state.attachJob = job.catch((err) => console.warn('[附图] 规整失败', err));
+  return state.attachJob;
+}
+
+/* ========== 文件附件（Excel / CSV / Word / 文本，不要求视觉开关） ========== */
+
+function formatFileSize(bytes) {
+  const n = Number(bytes) || 0;
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+}
+
+function describeFileError(res) {
+  const name = (res && res.name) || '';
+  switch (res && res.reason) {
+    case 'pdf': return t('ui.fileErrPdf', { name });
+    case 'legacy': return t('ui.fileErrLegacy', { name });
+    case 'type': return t('ui.fileErrType', { name });
+    case 'size': return t('ui.fileErrSize', { name, mb: Math.round(MAX_FILE_SIZE_BYTES / 1024 / 1024) });
+    case 'encrypted': return t('ui.fileErrEncrypted', { name });
+    default: return t('ui.fileErrParse', { name });
+  }
+}
+
+let fileDraftSeq = 0;
+
+// 选中/拖入文件后先把「解析中」胶囊放进托盘，再排进 attachJob 链依次解析：
+// 连着添加几批按顺序完成，发送前 handleSend 等这条链走完，不会在解析完成前漏带附件
+function addDocFiles(files) {
+  const list = [...(files || [])];
+  if (!list.length) return state.attachJob;
+  const room = Math.max(0, MAX_FILES_PER_MESSAGE - state.pendingFiles.length);
+  const accepted = list.slice(0, room);
+  if (list.length > room) showToast(t('ui.fileTooMany', { n: MAX_FILES_PER_MESSAGE }));
+  const drafts = accepted.map((file) => ({
+    key: Date.now().toString(36) + '-' + (++fileDraftSeq),
+    name: file.name || '', size: file.size || 0, status: 'parsing', file,
+  }));
+  state.pendingFiles.push(...drafts);
+  renderAttachTray();
+
+  const job = state.attachJob.then(async () => {
+    const notes = [];
+    for (const draft of drafts) {
+      // 解析前已被用户 ✕ 移除的草稿跳过；文件本体字段处理完即删掉，不在内存里多留一份
+      if (!state.pendingFiles.some((p) => p.key === draft.key)) continue;
+      const res = await parseAttachment(draft.file);
+      const at = state.pendingFiles.findIndex((p) => p.key === draft.key);
+      if (at === -1) continue;
+      if (res.ok) {
+        state.pendingFiles[at].status = 'ready';
+        state.pendingFiles[at].parsed = res;
+        delete state.pendingFiles[at].file;
+      } else {
+        state.pendingFiles.splice(at, 1);
+        notes.push(describeFileError(res));
+      }
+      renderAttachTray();
+    }
+    if (notes.length) showToast(notes.join('\n'));
+  });
+  state.attachJob = job.catch((err) => console.warn('[文件附件] 解析失败', err));
   return state.attachJob;
 }
 
@@ -2170,6 +2304,14 @@ const COMPOSER_MENU_ITEMS = [
     disabled: () => !visionOn(),
     icon: '<svg viewBox="0 0 16 16" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.4" aria-hidden="true"><rect x="1.8" y="2.8" width="12.4" height="10.4" rx="1.2"/><circle cx="5.7" cy="6.3" r="1.2"/><path d="M2.2 12.4l3.6-3.6 2.6 2.6 1.8-1.8 3.8 3.8"/></svg>',
     onSelect: () => els.imageFile.click(),
+  },
+  {
+    id: 'file',
+    label: () => t('ui.menuFile'),
+    // 文件附件走文本与沙箱计算，纯文本模型也能用：不设视觉门槛
+    hint: () => t('ui.menuFileHint'),
+    icon: FILE_CHIP_ICON,
+    onSelect: () => els.docFile.click(),
   },
   {
     id: 'skill',
@@ -2367,15 +2509,20 @@ function bindEvents() {
 
   els.input.addEventListener('input', autoSizeInput);
 
-  // 粘贴截图：剪贴板里有图片文件就收进托盘。同时带着文字时照常粘贴文字——
-  // 从 Excel、Word 复制单元格或段落，剪贴板里会顺带一张渲染图，那张图不是用户要的
+  // 粘贴附件：剪贴板里的非图片文件（如 Finder 复制的文件，即使同时带 text/plain 文件名）走文件附件；
+  // 图片只在剪贴板没有 text/plain 时收进附图——从 Excel、Word 复制单元格或段落会顺带一张渲染图，那张图不是用户要的
   els.input.addEventListener('paste', (e) => {
     const data = e.clipboardData;
-    if (!data || data.getData('text/plain')) return;
-    const files = [...data.files].filter((f) => f.type.startsWith('image/'));
-    if (!files.length) return;
+    if (!data) return;
+    const all = [...data.files];
+    if (!all.length) return;
+    const hasText = Boolean(data.getData('text/plain'));
+    const docFiles = all.filter((f) => !f.type.startsWith('image/'));
+    const imgFiles = all.filter((f) => f.type.startsWith('image/'));
+    if (hasText && !docFiles.length) return;
     e.preventDefault();
-    addImages(files);
+    if (!hasText && imgFiles.length) addImages(imgFiles);
+    if (docFiles.length) addDocFiles(docFiles);
   });
 
   // 拖入图片：整个面板都能放，输入卡片描边提示落点。不接住的话，
@@ -2394,14 +2541,21 @@ function bindEvents() {
     if (!carriesFiles(e)) return;
     e.preventDefault();
     card.classList.remove('drop-target');
-    addImages([...e.dataTransfer.files]);
+    const all = [...e.dataTransfer.files];
+    addImages(all.filter((f) => f.type.startsWith('image/')));
+    addDocFiles(all.filter((f) => !f.type.startsWith('image/')));
   });
 
-  // 「+」菜单「添加图片」走隐藏的文件选择框；选完清空 value，同一张图再选一次也能触发 change
+  // 「+」菜单「添加图片」与「添加文件」各走隐藏的文件选择框；选完清空 value，同一文件再选一次也能触发 change
   els.imageFile.addEventListener('change', () => {
     const files = [...(els.imageFile.files || [])];
     els.imageFile.value = '';
     addImages(files);
+  });
+  els.docFile.addEventListener('change', () => {
+    const files = [...(els.docFile.files || [])];
+    els.docFile.value = '';
+    addDocFiles(files);
   });
   els.input.addEventListener('keydown', (e) => {
     // isComposing：中文输入法候选态的回车不触发发送

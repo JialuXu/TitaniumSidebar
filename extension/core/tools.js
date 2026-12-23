@@ -40,10 +40,11 @@
 
 import {
   formatElements, formatSearchResults, formatReadResult, formatPageStatus, formatPageChange, formatTabs, BUDGETS,
-  TOGGLE_ROLES, formatCodeResult, clipMiddle,
+  TOGGLE_ROLES, formatCodeResult, clipMiddle, digitSafeEdge,
 } from './format.js';
 import { t, q } from './i18n.js';
 import { guardAction, guardBrowserAction } from './action-guard.js';
+import { attachmentTextOf } from './attachments.js';
 
 /** 纯感知模式下每个用户回合的最大工具轮数，超过后强制模型直接作答 */
 export const MAX_TOOL_ROUNDS = 5;
@@ -105,10 +106,11 @@ function fn(name, description, properties, required) {
 
 /**
  * 构建 OpenAI 工具定义列表，按能力分三组注册。
- * @param {{ vision?: boolean, actions?: boolean }} [caps]
- *   vision=false 时不含 capture_screenshot；actions=false 时不含任何会改变页面的工具。
+ * @param {{ vision?: boolean, actions?: boolean, attachments?: boolean, fileTables?: boolean }} [caps]
+ *   vision=false 时不含 capture_screenshot；actions=false 时不含任何会改变页面的工具；
+ *   attachments 为真时注册 read_attachment，fileTables 为真时给 run_javascript 加上 file_tables 参数
  */
-export function buildToolDefs({ vision = false, actions = false } = {}) {
+export function buildToolDefs({ vision = false, actions = false, attachments = false, fileTables = false } = {}) {
   /* ---------- 感知组（恒定可用，全部只读） ---------- */
   const defs = [
     fn('find_in_page', t('tool.find.d'),
@@ -161,6 +163,25 @@ export function buildToolDefs({ vision = false, actions = false } = {}) {
       },
       ['code']),
   ];
+
+  // 附件工具与参数按会话内容动态加入：没有附件时不占工具列表，也不让 prompt 与 schema 分叉（不变式 2）
+  if (attachments) {
+    defs.splice(defs.findIndex((d) => d.function.name === 'read_page_text') + 1, 0,
+      fn('read_attachment', t('tool.attach.d'),
+        {
+          attachment_id: { type: 'string', description: t('tool.attach.id') },
+          offset: { type: 'integer', minimum: 0, description: t('tool.attach.offset') },
+          length: { type: 'integer', minimum: 1, maximum: BUDGETS.readMax, description: t('tool.attach.length') },
+        },
+        ['attachment_id']));
+  }
+  if (fileTables) {
+    const jsDef = defs.find((d) => d.function.name === 'run_javascript');
+    jsDef.function.parameters.properties.file_tables = {
+      type: 'array', items: { type: 'string' }, maxItems: MAX_CODE_TABLES,
+      description: t('tool.js.fileTables', { max: MAX_CODE_TABLES }),
+    };
+  }
 
   /* ---------- 视觉组 ---------- */
   if (vision) {
@@ -647,6 +668,7 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
     const code = typeof args.code === 'string' ? args.code : '';
     // 只给一个序号时也照收：函数调用能力弱的模型常把数组写成单个整数
     const indexes = args.tables == null ? [] : [].concat(args.tables).map(Number);
+    const fileRefs = args.file_tables == null ? [] : [].concat(args.file_tables).map((x) => String(x).trim()).filter(Boolean);
     meta.data = { seconds: CODE_TIMEOUT_MS / 1000 };
     if (!code.trim()) {
       meta.data.reason = 'empty-code';
@@ -664,6 +686,22 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
       meta.data.reason = 'too-many-tables';
       return reply(t('res.codeTooManyTables', { max: MAX_CODE_TABLES }));
     }
+    if (indexes.length + fileRefs.length > MAX_CODE_TABLES) {
+      meta.data.reason = 'too-many-tables';
+      return reply(t('res.codeTableCap', { max: MAX_CODE_TABLES }));
+    }
+
+    // 页面表格与附件表格同一脱敏口径：入口逐格打码并统计，代码里与模型看到的一致
+    const maskCellRows = (rawRows) => {
+      let masked = 0;
+      const rows = (rawRows || []).map((row) => row.map((cell) => {
+        const s = String(cell == null ? '' : cell);
+        const safe = provider.mask(s);
+        if (safe !== s) masked++;
+        return safe;
+      }));
+      return { rows, masked };
+    };
 
     const tables = [];
     const notes = [];
@@ -674,21 +712,46 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
         // 传了几张表时要说清是哪一张没取到，以及代码一行都没跑
         return reply(t('res.codeTableFailed', { index, reason: describeFailure(result, args) }));
       }
-      let masked = 0;
-      const rows = result.rows.map((row) => row.map((cell) => {
-        const safe = provider.mask(cell);
-        if (safe !== cell) masked++;
-        return safe;
-      }));
+      const { rows, masked } = maskCellRows(result.rows);
       tables.push(rows);
       // 首行随结果报给模型：序号是按模型上次看到的结构骨架给的，页面此后插进一张表就会错位，
       // 而表格内容模型看不到，只有首行能让它认出取到的是不是那张表
       notes.push({ index, rows: result.rowCount, cols: result.colCount, kept: result.keptRows, masked, head: (rows[0] || []).join(' | ') });
     }
 
+    // 附件表格句柄形如 A1:1（附件 A1 的第 1 个工作表，1 起计）；按请求顺序进 fileTables[0]、fileTables[1]
+    const sessionFiles = turn.files || {};
+    const allHandles = [];
+    for (const [fid, f] of Object.entries(sessionFiles)) {
+      (f.sheets || []).forEach((_, si) => allHandles.push(`${fid}:${si + 1}`));
+    }
+    const fileTablesOut = [];
+    const fileNotes = [];
+    for (const rawRef of fileRefs) {
+      const m = /^([A-Za-z]+\d+):(\d+)$/.exec(rawRef);
+      const fileId = m ? m[1].toUpperCase() : '';
+      const sheetIdx = m ? Number(m[2]) - 1 : -1;
+      const file = sessionFiles[fileId] || sessionFiles[rawRef.split(':')[0]] || null;
+      const sheet = file && Array.isArray(file.sheets) ? file.sheets[sheetIdx] : null;
+      if (!sheet) {
+        meta.data.reason = 'bad-file-tables';
+        return reply(t('res.codeFileBadRef', { ref: rawRef, refs: allHandles.slice(0, 30).join(', ') || '—' }));
+      }
+      const { rows, masked } = maskCellRows(sheet.rows);
+      fileTablesOut.push(rows);
+      const colCount = sheet.colCount || rows.reduce((mx, r) => Math.max(mx, r.length), 0);
+      fileNotes.push({
+        label: `${fileId}:${sheetIdx + 1}`, rows: sheet.rowCount ?? rows.length, cols: colCount,
+        kept: rows.length, masked, head: (rows[0] || []).join(' | '),
+      });
+    }
+
     let res;
     try {
-      res = await provider.runCode({ code, tables, timeoutMs: CODE_TIMEOUT_MS, signal: turn.signal });
+      res = await provider.runCode({
+        code, tables, ...(fileTablesOut.length ? { fileTables: fileTablesOut } : {}),
+        timeoutMs: CODE_TIMEOUT_MS, signal: turn.signal,
+      });
     } catch (err) {
       meta.data.reason = 'sandbox-error';
       return reply((err && err.message) || t('res.toolFailed'));
@@ -702,7 +765,7 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
     else if (res.exitCode) meta.data.reason = 'code-error';
     // 活动行报的行数含错误输出：只用 console.warn / error 输出的代码，模型拿到的并不是「没有输出」
     meta.data.lines = `${res.stdout || ''}\n${res.stderr || ''}`.split('\n').filter((l) => l.trim()).length;
-    const text = formatCodeResult({ tables: notes, result: res, timeoutMs: CODE_TIMEOUT_MS });
+    const text = formatCodeResult({ tables: notes, fileTables: fileNotes, result: res, timeoutMs: CODE_TIMEOUT_MS });
     return reply(clipMiddle(text, BUDGETS.code));
   };
 
@@ -748,6 +811,46 @@ export async function dispatchToolCall(call, provider, turn = {}, registered = n
         }));
         // `_read` 标记这条消息是可回收的正文（换页作废 / 跨回合收口，见 core/conversation.js）
         return { toolMessage: { role: 'tool', tool_call_id: call.id, content: text, _read: { start: res.start, end: res.end, url: res.url } }, meta };
+      }
+
+      case 'read_attachment': {
+        const id = String(args.attachment_id || '').trim();
+        const filesMap = turn.files || {};
+        const file = filesMap[id] || filesMap[id.toUpperCase()] || null;
+        if (!file) {
+          meta.data = { reason: 'no-file' };
+          return reply(t('res.attachNotFound', { id, ids: Object.keys(filesMap).join(', ') || '—' }));
+        }
+        const full = attachmentTextOf(file);
+        const total = full.length;
+        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+        if (offset >= total) {
+          meta.data = { reason: 'out-of-range' };
+          return reply(t('res.attachOutOfRange', { offset, total }));
+        }
+        // 与 read_page_text 共用每回合读取保险丝：防模型并行读十段把上下文撑爆
+        const used = turn.readChars || 0;
+        const left = BUDGETS.readPerTurn - used;
+        if (left < 1000) {
+          meta.data = { budget: true };
+          return reply(t('res.readBudget'));
+        }
+        // 切点避开数字串中间（与 snapshot.js 的 clampEdge 同口径）：防跨边界的卡号/身份证号逃过脱敏
+        const start = digitSafeEdge(full, offset);
+        const rawLen = Number(args.length);
+        const want = Math.min(Math.max(1, Number.isFinite(rawLen) && rawLen > 0 ? Math.floor(rawLen) : BUDGETS.read), BUDGETS.readMax, left);
+        const rawEnd = Math.min(total, start + want);
+        let end = rawEnd < total ? digitSafeEdge(full, rawEnd) : total;
+        if (end <= start) end = rawEnd;
+        const slice = full.slice(start, end);
+        turn.readChars = used + slice.length;
+        meta.ok = true;
+        meta.data = { name: file.name, start, end, total };
+        const truncNote = (file.truncated || file.storageTruncated) ? '\n' + t('res.attachTruncated') : '';
+        const text = provider.mask(`${t('res.attachReadHead', { name: file.name, start, end, total })}${truncNote}\n${slice}`);
+        // 打 `_attachRead` 标记：跨回合由 trimRetainedReads 按预算收口（不变式 1）；
+        // 不用 `_read` 是因为附件位置属于文件，换网页时不能把它当旧页正文作废
+        return { toolMessage: { role: 'tool', tool_call_id: call.id, content: text, _attachRead: { start, end } }, meta };
       }
 
       case 'list_elements': {

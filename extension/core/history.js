@@ -53,21 +53,26 @@ export function countTurns(messages) {
  * @param {string|null} s.skillId 技能是会话属性，随会话保存与恢复
  * @param {{ summary: string, boundary: number }|null} s.compact 恢复后界面回放原文，请求链仍走摘要。
  *   缺 compact 的旧记录按未压缩处理，因此 HISTORY_RECORD_VERSION 不必递增
+ * @param {object} [s.files] 会话级附件提取数据（id → 解析结果）：只存一份，用户消息里只放轻量引用
  */
-export function buildSessionRecord({ id, createdAt, updatedAt, messages, sentPage, skillId, compact }) {
+export function buildSessionRecord({ id, createdAt, updatedAt, messages, sentPage, skillId, compact, files = {} }) {
   const first = messages.find(isUserInput);
   const title = deriveSessionTitle(first ? first.displayContent : '');
+  const fallbackTitle = first && first.images && first.images.length
+    ? t('ui.historyImageTitle')
+    : (first && first.files && first.files.length ? deriveSessionTitle(first.files[0].name) : '');
   return {
     v: HISTORY_RECORD_VERSION,
     id,
     createdAt,
     updatedAt,
-    title: title || (first && first.images && first.images.length ? t('ui.historyImageTitle') : ''),
+    title: title || fallbackTitle,
     turns: countTurns(messages),
     messages,
     sentPage,
     skillId,
     compact,
+    files: files || {},
   };
 }
 

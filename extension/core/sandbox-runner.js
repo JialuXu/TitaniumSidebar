@@ -11,9 +11,10 @@
 
 /**
  * 在 Worker 全局作用域里调用一次：等第一条消息，运行其中的代码，回一条结果后结束。
- * 消息形状 { code, tables, strings }：
- *   code     用户代码，作为 async 函数体执行（可用 await；return 的值也会输出）
- *   tables   已脱敏的页面表格，二维字符串数组的数组，代码里以 tables[0]、tables[1] 读取
+ * 消息形状 { code, tables, fileTables, strings }：
+ *   code       用户代码，作为 async 函数体执行（可用 await；return 的值也会输出）
+ *   tables     已脱敏的页面表格，二维字符串数组的数组，代码里以 tables[0]、tables[1] 读取
+ *   fileTables 已脱敏的附件表格（可缺省），代码里以 fileTables[0]、fileTables[1] 读取
  *   strings  外壳按当前语言传入的文案（本函数不能 import core/i18n.js），缺省用中文
  * 回包 { stdout, stderr, exitCode }：exitCode 0 为正常结束，1 为抛出异常。
  * stdout 与 stderr 各自超过 OUTPUT_LIMIT 字时保留头尾、中间注明省略了多少字。这一刀只为限住
@@ -94,7 +95,7 @@ export function runSandboxedCode(scope) {
     let exitCode = 0;
     try {
       const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
-      const value = await new AsyncFunction('tables', 'print', String(msg.code || ''))(msg.tables || [], print);
+      const value = await new AsyncFunction('tables', 'print', 'fileTables', String(msg.code || ''))(msg.tables || [], print, msg.fileTables || []);
       if (value !== undefined) print(value);
     } catch (e) {
       exitCode = 1;

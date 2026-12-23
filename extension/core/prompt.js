@@ -12,15 +12,20 @@ import { t } from './i18n.js';
  * 各段必须与本次请求实际注册的 tools 一致，否则会指引模型调用不存在的工具——
  * 因此技能的 body 恒拼（纯文本降级后任务约束仍有效），而提及具体工具名的
  * toolHint 只在真的带 tools 时拼；只读/动作护栏段永远排在技能段之后，技能无法越权。
- * @param {{ tools?: boolean, vision?: boolean, actions?: boolean, skill?: string|null }} [caps]
- *   本次请求可用的能力；skill 为激活技能的 id（外壳保证只传合法 id），null 表示未启用
+ * @param {{ tools?: boolean, vision?: boolean, actions?: boolean, skill?: string|null,
+ *   attachments?: string, fileTables?: boolean }} [caps]
+ *   本次请求可用的能力；skill 为激活技能的 id（外壳保证只传合法 id），null 表示未启用；
+ *   attachments 为会话附件目录文本（非空表示有附件），fileTables 表示附件表格句柄可用
  */
-export function buildSystemPrompt({ tools = false, vision = false, actions = false, skill = null } = {}) {
+export function buildSystemPrompt({ tools = false, vision = false, actions = false, skill = null, attachments = '', fileTables = false } = {}) {
   let prompt = t('prompt.base');
   if (skill) prompt += '\n' + t(`skill.${skill}.body`);
   if (tools) prompt += '\n' + t('prompt.tools');
   // run_javascript 随感知组注册，带 tools 就有它；何时值得调用写在这一段，由模型按问题判断
   if (tools) prompt += '\n' + t('prompt.code');
+  // 附件段只在对应工具/参数真的注册进本次请求时拼（不变式 2），且排在只读/动作护栏段之前
+  if (tools && attachments) prompt += '\n' + t('prompt.attachments', { catalog: attachments });
+  if (tools && fileTables) prompt += '\n' + t('prompt.attachSheets');
   if (tools && skill) prompt += '\n' + t(`skill.${skill}.toolHint`);
   if (tools) prompt += '\n' + t(actions ? 'prompt.actions' : 'prompt.readonly');
   if (tools && vision) prompt += '\n' + t('prompt.vision');

@@ -22,10 +22,10 @@ const HARNESS_JS = `
 import { createSandboxHost } from './sandbox-host.js';
 import { runSandboxedCode } from './core/sandbox-runner.js';
 const host = createSandboxHost({ src: 'sandbox.html', runner: String(runSandboxedCode) });
-window.run = (code, { tables = [], timeoutMs = 5000, abortAfter = 0 } = {}) => {
+window.run = (code, { tables = [], fileTables = [], timeoutMs = 5000, abortAfter = 0 } = {}) => {
   const controller = new AbortController();
   if (abortAfter) setTimeout(() => controller.abort(), abortAfter);
-  return host.run({ code, tables, timeoutMs, strings: {}, signal: controller.signal });
+  return host.run({ code, tables, fileTables, timeoutMs, strings: {}, signal: controller.signal });
 };
 // 宿主主线程的心跳：代码跑死循环时侧边栏是否还能响应
 window.ticks = 0;
@@ -150,5 +150,13 @@ describe('代码沙箱（真实扩展）', { skip: !playwright && '未安装 pla
     });
     assert.equal(stdout, '50000,50000,50000,50000,50000\n');
     assert.ok(ms < 1000, `${Math.round(ms)}ms`);
+  });
+
+  test('第 50 条：附件表格经 fileTables 单独传入沙箱，与页面 tables 互不挤占序号', async () => {
+    const { stdout } = await run(
+      'print(fileTables.length, fileTables[0][1][1], tables[0][0]);',
+      { tables: [['PAGE']], fileTables: [[['指标', '收入'], ['营收', '888']]] },
+    );
+    assert.equal(stdout, '1 888 PAGE\n');
   });
 });

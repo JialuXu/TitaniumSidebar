@@ -53,13 +53,13 @@ export function createSandboxHost({ src, runner, container }) {
 
   /**
    * 运行一次代码。
-   * @param {{ code: string, tables: Array, timeoutMs: number, strings: object, signal?: AbortSignal }} req
+   * @param {{ code: string, tables: Array, fileTables?: Array, timeoutMs: number, strings: object, signal?: AbortSignal }} req
    * @returns {Promise<{ stdout: string, stderr: string, exitCode: number }
    *   | { timedOut: true } | { aborted: true } | { crashed: true } | { error: string }>}
    *   crashed：兜底到点仍无回包（沙箱进程崩溃或页面没加载起来），iframe 已销毁；
    *   error：沙箱页建不起 Worker、引导代码出错，或回包里的输出超长（代码绕过了引导代码）
    */
-  async function run({ code, tables, timeoutMs, strings, signal }) {
+  async function run({ code, tables, fileTables = [], timeoutMs, strings, signal }) {
     if (signal && signal.aborted) return { aborted: true };
     if (!frame) mount();
     const el = frame;
@@ -99,7 +99,7 @@ export function createSandboxHost({ src, runner, container }) {
       loaded.then(() => {
         if (!settled && el.contentWindow) {
           arm();
-          el.contentWindow.postMessage({ type: 'run', id, runner, code, tables, timeoutMs, strings }, '*');
+          el.contentWindow.postMessage({ type: 'run', id, runner, code, tables, fileTables, timeoutMs, strings }, '*');
         }
       });
     });

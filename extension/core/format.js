@@ -431,7 +431,7 @@ export function formatReadResult(res, { warning = '' } = {}) {
 // 切点不落在数字串中间（与 snapshot.js 的 clampEdge 同一规则）：被切掉半截的数字紧挨着省略标记，
 // 模型会把它当成完整的数。往前退至多 40 位，仍在数字串里就照切
 const DIGIT_RUN = /[0-9Xx]/;
-function digitSafeEdge(s, p) {
+export function digitSafeEdge(s, p) {
   const inRun = (i) => i > 0 && i < s.length && DIGIT_RUN.test(s[i - 1]) && DIGIT_RUN.test(s[i]);
   let q = p;
   while (q > 0 && p - q < 40 && inRun(q)) q--;
@@ -463,17 +463,23 @@ export function clipMiddle(text, max) {
  * 打码的格子在代码里已经不是数字，parseFloat("1**********") 还会得到 1 而不报错，模型必须知道——
  * 以及首行，供模型核对取到的是不是要算的那张表。
  * @param {{ tables: Array<{ index: number, rows: number, cols: number, kept: number, masked: number, head?: string }>,
+ *           fileTables?: Array<{ label: string, rows: number, cols: number, kept: number, masked: number, head?: string }>,
  *           result: { stdout?: string, stderr?: string, exitCode?: number, timedOut?: boolean },
  *           timeoutMs: number }} o
- *   tables 里 rows 为原表行数、kept 为实际传入的行数、head 为首行（单元格以 | 相连）
+ *   tables 里 rows 为原表行数、kept 为实际传入的行数、head 为首行（单元格以 | 相连）；
+ *   fileTables 是附件表格，以句柄 label 标明进的是 fileTables[i] 还是 tables[i]
  */
-export function formatCodeResult({ tables, result, timeoutMs }) {
-  const lines = tables.map((tb, i) => t('res.codeTable', {
-    index: tb.index, i, rows: tb.rows, cols: tb.cols,
+export function formatCodeResult({ tables, fileTables = [], result, timeoutMs }) {
+  const render = (tb, i, key, meta) => t(key, {
+    ...meta, i, rows: tb.rows, cols: tb.cols,
     cut: tb.kept < tb.rows ? t('res.codeTableCut', { kept: tb.kept }) : '',
     masked: tb.masked ? t('res.codeTableMasked', { n: tb.masked }) : '',
     head: tb.head ? t('res.codeTableHead', { cells: clampText(tb.head, 120) }) : '',
-  }));
+  });
+  const lines = [
+    ...tables.map((tb, i) => render(tb, i, 'res.codeTable', { index: tb.index })),
+    ...fileTables.map((tb, i) => render(tb, i, 'res.codeFileTable', { label: tb.label })),
+  ];
   if (result.timedOut) lines.push(t('res.codeTimeout', { s: timeoutMs / 1000 }));
   else lines.push(t(result.exitCode ? 'res.codeThrew' : 'res.codeOk'));
   const stdout = (result.stdout || '').replace(/\n+$/, '');
