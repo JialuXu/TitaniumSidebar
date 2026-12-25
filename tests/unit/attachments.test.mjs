@@ -441,7 +441,7 @@ test('端到端：模型经 run_javascript file_tables 拿到脱敏后的附件�
   assert.equal(runCalls.length, 0);
 
   // 超合计上限：tables 3 张 + file_tables 3 张 = 6 张，拒绝且不执行
-  const providerCap = { ...provider, act: async () => ({ result: { ok: true, rows: [], rowCount: 0, colCount: 0, keptRows: 0 } }) };
+  const providerCap = { ...provider, extractTable: async () => ({ ok: true, rows: [], rowCount: 0, colCount: 0, keptRows: 0 }) };
   const tooMany = await dispatchToolCall(
     { id: 'x2', name: 'run_javascript', arguments: JSON.stringify({ code: 'print(1)', tables: [1, 2, 3], file_tables: ['A1:1', 'A1:2', 'A1:3'] }) },
     providerCap, { files }, new Set(['run_javascript']),

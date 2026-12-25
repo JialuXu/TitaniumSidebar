@@ -195,7 +195,7 @@ test('拒绝时 execute 零调用，同一回合再请求同一个动作直接�
   const denials = new Set();
   const first = gate({ answer: false, denials });
   const out = await first.run();
-  assert.deepEqual(out, { result: { ok: false, reason: 'denied' }, change: null });
+  assert.deepEqual(out, { result: { ok: false, reason: 'denied', guarded: true }, change: null });
   assert.equal(first.log.executed.length, 0);
 
   const again = gate({ answer: true, denials });

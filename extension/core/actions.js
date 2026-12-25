@@ -1,8 +1,8 @@
-// core/actions.js —— 页面动作：点击/输入/选择/按键/滚动 + 只读的表格与 HTML 提取（平台无关层）
+// core/actions.js —— 页面动作：点击/输入/选择/按键/滚动（平台无关层）
 //
 // 重要约束：performAction 必须保持“完全自包含”（同 snapshot.js/highlight.js，
 // 经 executeScript 序列化注入 ISOLATED world 执行，闭包全部丢失）。
-// 因此校验链、表格转 Markdown 等逻辑在本文件内重复实现一份，不从别处 import。
+// 校验链与 snapshot.js、highlight.js 保持一致。
 //
 // 执行通道：合成事件（PointerEvent/MouseEvent/KeyboardEvent）+ 原生 value setter。
 // 这是所有形态都有的通道（未来的 SDK 形态在页内运行，只有这一条路）。扩展外壳另有一条
@@ -18,19 +18,16 @@
 
 /**
  * 在页面上执行一个动作。
- * @param {{ action: 'click'|'input'|'select'|'key'|'scroll'|'extract_table'|'get_html'|'locate'|'focus'|'probe'|'inspect',
+ * @param {{ action: 'click'|'input'|'select'|'key'|'scroll'|'locate'|'focus'|'probe'|'inspect',
  *           session: string, ref?: number, text?: string, option?: string, key?: string, expect?: string, of?: 'click'|'key'|'input'|'select',
  *           direction?: 'up'|'down'|'top'|'bottom', pages?: number,
- *           tableIndex?: number, maxLen?: number, format?: 'rows',
- *           i18n?: { passwordMasked, tableTruncated, htmlTruncated } }} payload
+ *           i18n?: { passwordMasked } }} payload
  *   i18n 由外壳按当前语言传入（本函数注入页面执行，不能 import core/i18n.js）
- *   extract_table 缺省返回 Markdown（data）；format:'rows' 返回二维字符串数组
- *   { rows, rowCount, colCount, keptRows }，供 run_javascript 的 tables 参数使用
  * @returns {{ ok: true, action, urlBefore, urlAfter, urlChanged, focus, ... }
  *          | { ok: false, reason: string, ... }}
  *   失败 reason 全集：no-body | bad-action | stale | bad-ref | gone | hidden |
  *                     disabled | not-editable | not-select | option-not-found |
- *                     bad-key | bad-table-index | changed | touched
+ *                     bad-key | changed | touched
  *   调试通道用的三个动作（不改动页面，focus 除外）：
  *     locate  { ref }           滚到可见处，返回点击点在顶层视口里的坐标 x/y；
  *                               safe=false 表示中心点被遮挡或落在内部另一个控件上，真实点击会点错
@@ -53,8 +50,6 @@ export function performAction(payload) {
   // 缺省值保证脱离外壳直接调用时仍可用
   const S = Object.assign({
     passwordMasked: '（已写入，不回显）',
-    tableTruncated: '\n……（表格过长已截断）',
-    htmlTruncated: '…（已截断）',
   }, opts.i18n || {});
 
   const doc = typeof document !== 'undefined' ? document : null;
@@ -76,21 +71,6 @@ export function performAction(payload) {
   function viewOf(el) {
     const d = el.ownerDocument;
     return (d && d.defaultView) || (d === doc ? win : null);
-  }
-
-  // 内嵌框架的可读正文根（与 snapshot.js 的 frameRoot 同一算法，自包含约束下各存一份）
-  function frameRoot(frame) {
-    let inner = null;
-    try { inner = frame.contentDocument; } catch { inner = null; }
-    if (inner && inner.body) return inner.body;
-    const src = frame.getAttribute('srcdoc');
-    if (src && win.DOMParser) {
-      try {
-        const parsed = new win.DOMParser().parseFromString(src, 'text/html');
-        if (parsed && parsed.body) return parsed.body;
-      } catch { /* 解析失败按读不到处理 */ }
-    }
-    return null;
   }
 
   // 可见性粗判（与 snapshot.js 的 visibleStyle 同一口径；离线解析件没有视图，只看属性与行内样式）
@@ -160,7 +140,7 @@ export function performAction(payload) {
   // ref → 元素句柄，校验链与 highlight.js 保持一致（stale/bad-ref/gone/hidden）。
   // 成功时一并返回元素所在的 view：框架内元素的事件与选区不能用顶层 window 构造；
   // 以及视觉代理 box：尺寸校验、坐标与点击落点都按它算。
-  function resolveElement(ref, needVisible) {
+  function resolveElement(ref) {
     const store = win.__titanium;
     if (!store || !Array.isArray(store.elements)) return { err: 'stale' };
     // session 必填：空 session 曾被当成「不校验」放行，于是恢复历史会话后直接「重新生成」
@@ -172,13 +152,11 @@ export function performAction(payload) {
     const view = el && el.isConnected ? viewOf(el) : null;
     if (!view) return { err: 'gone' };
     const box = visualProxy(el);
-    if (needVisible !== false) {
-      const style = view.getComputedStyle(el);
-      if (style && (style.display === 'none' || style.visibility === 'hidden')) return { err: 'hidden' };
-      const r = box.getBoundingClientRect();
-      if (r.width === 0 && r.height === 0) return { err: 'hidden' };
-      if (clippedByAncestor(el)) return { err: 'hidden' };
-    }
+    const style = view.getComputedStyle(el);
+    if (style && (style.display === 'none' || style.visibility === 'hidden')) return { err: 'hidden' };
+    const r = box.getBoundingClientRect();
+    if (r.width === 0 && r.height === 0) return { err: 'hidden' };
+    if (clippedByAncestor(el)) return { err: 'hidden' };
     return { el, view, box };
   }
 
@@ -459,111 +437,6 @@ export function performAction(payload) {
     return { kind: 'scroll', moved: px !== 0, where: host.page ? 'page' : 'area', px };
   }
 
-  // 可见表格收集：遍历顺序与剪枝规则必须与 snapshot.js 完全一致（含内嵌框架的下钻），
-  // 否则 table_index 会与页面结构里标注的 #N 对不上
-  function collectTables() {
-    const out = [];
-    (function walk(node) {
-      const tag = node.tagName ? node.tagName.toUpperCase() : '';
-      if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT' || tag === 'SVG') return;
-      if (isHidden(node)) return;
-      if (tag === 'IFRAME' || tag === 'FRAME') {
-        const body = frameRoot(node);
-        if (body) walk(body);
-        return;
-      }
-      if (clipsAway(node) || tag === 'CANVAS') return; // 画布的回退内容不渲染，snapshot.js 也不计
-      if (tag === 'TABLE') out.push(node);
-      for (const child of node.children) walk(child);
-    })(doc.body);
-    return out;
-  }
-
-  function cellText(cell) {
-    return (cell.textContent || '').replace(/\s+/g, ' ').replace(/\|/g, '\\|').trim();
-  }
-
-  // <table> 转 Markdown（与 snapshot.js 同一算法，自包含约束下必须各存一份）
-  function tableToMarkdown(table) {
-    const rows = Array.prototype.filter.call(
-      table.querySelectorAll('tr'),
-      (tr) => tr.closest('table') === table
-    );
-    if (!rows.length) return { text: '', rowCount: 0, colCount: 0 };
-    const rowCells = rows.map((tr) =>
-      Array.prototype.filter.call(tr.children, (c) => c.tagName === 'TH' || c.tagName === 'TD')
-    );
-    let headerIdx = rowCells.findIndex((cells) => cells.some((c) => c.tagName === 'TH'));
-    if (headerIdx === -1) headerIdx = 0;
-    const header = (rowCells[headerIdx] || []).map(cellText);
-    if (!header.length) return { text: '', rowCount: rows.length, colCount: 0 };
-    const lines = [];
-    lines.push('| ' + header.join(' | ') + ' |');
-    lines.push('| ' + header.map(() => '---').join(' | ') + ' |');
-    rowCells.forEach((cells, idx) => {
-      if (idx === headerIdx || !cells.length) return;
-      const texts = cells.map(cellText);
-      while (texts.length < header.length) texts.push('');
-      lines.push('| ' + texts.slice(0, header.length).join(' | ') + ' |');
-    });
-    return { text: lines.join('\n'), rowCount: rows.length, colCount: header.length };
-  }
-
-  // <table> → 二维字符串数组（run_javascript 的 tables 参数）。与转 Markdown 分开处理：
-  // 单元格取原文（| 不转义）；rowspan / colspan 展开成重复值，每行列数一致，列号与页面上看到的对齐。
-  // rowspan 与浏览器一样止于所在区段（thead / tbody / tfoot）的末尾，rowspan="0" 即占满本区段剩下的行。
-  // 行序即文档顺序，表头通常就是首行。超出 maxLen 字时只取前若干行（至少一行），keptRows 报实际交出的行数
-  function tableToRows(table, maxLen) {
-    const trs = Array.prototype.filter.call(
-      table.querySelectorAll('tr'),
-      (tr) => tr.closest('table') === table
-    );
-    const grid = [];
-    let carry = []; // 列号 → { text, left }：上方单元格的 rowspan 还要往下占几行
-    let size = 0;
-    for (let r = 0; r < trs.length; r++) {
-      if (r && trs[r].parentElement !== trs[r - 1].parentElement) carry = []; // 换了区段
-      const cells = Array.prototype.filter.call(trs[r].children, (c) => c.tagName === 'TH' || c.tagName === 'TD');
-      const row = [];
-      let col = 0;
-      const fillCarried = () => {
-        while (carry[col] && carry[col].left > 0) {
-          row[col] = carry[col].text;
-          carry[col].left--;
-          col++;
-        }
-      };
-      for (const cell of cells) {
-        fillCarried();
-        const text = (cell.textContent || '').replace(/\s+/g, ' ').trim();
-        const cs = Math.min(Math.max(cell.colSpan || 1, 1), 1000);
-        // rowspan="0"：先按占到表尾记，换区段时随 carry 一起清掉
-        const rs = cell.rowSpan === 0 ? trs.length - r : Math.max(cell.rowSpan || 1, 1);
-        for (let k = 0; k < cs; k++, col++) {
-          // colspan 盖住了上方 rowspan 占着的格子（不规范的表）：那一格照样算上方单元格占过这一行
-          if (carry[col] && carry[col].left > 0) carry[col].left--;
-          row[col] = text;
-          if (rs > 1) carry[col] = { text, left: rs - 1 };
-        }
-      }
-      // 本行单元格用完之后，右侧仍被上方 rowspan 占着的格子
-      for (let c = col; c < carry.length; c++) {
-        if (carry[c] && carry[c].left > 0) {
-          row[c] = carry[c].text;
-          carry[c].left--;
-        }
-      }
-      for (let c = 0; c < row.length; c++) if (row[c] === undefined) row[c] = '';
-      const cost = row.reduce((n, s) => n + s.length + 1, 0);
-      if (grid.length && size + cost > maxLen) break;
-      size += cost;
-      grid.push(row);
-    }
-    const colCount = grid.reduce((n, row) => Math.max(n, row.length), 0);
-    for (const row of grid) while (row.length < colCount) row.push('');
-    return { rows: grid, rowCount: trs.length, colCount, keptRows: grid.length };
-  }
-
   /* ---------- 高风险动作的预检（风险判定在 core/action-guard.js） ---------- */
 
   // 预检只读页面：不滚动、不聚焦、不派发事件。报出动作实际会触发什么、触发控件叫什么、
@@ -713,7 +586,7 @@ export function performAction(payload) {
     const key = of === 'key' ? String(opts.key || '') : '';
     let target = null;
     if (opts.ref != null) {
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       target = got.el;
     } else if (of === 'key') {
@@ -811,7 +684,7 @@ export function performAction(payload) {
     case 'click': {
       const changed = verifyExpect('click');
       if (changed) return changed;
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
       const box = got.box;
@@ -854,7 +727,7 @@ export function performAction(payload) {
     case 'input': {
       const changed = verifyExpect('input');
       if (changed) return changed;
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
       const ewin = got.view;
@@ -898,7 +771,7 @@ export function performAction(payload) {
     case 'select': {
       const changed = verifyExpect('select');
       if (changed) return changed;
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
       const name = nameOf(el);
@@ -953,7 +826,7 @@ export function performAction(payload) {
 
       let target;
       if (opts.ref != null) {
-        const got = resolveElement(opts.ref, true);
+        const got = resolveElement(opts.ref);
         if (got.err) return { ok: false, reason: got.err };
         target = got.el;
         try { target.focus({ preventScroll: true }); } catch { /* 忽略 */ }
@@ -1032,81 +905,11 @@ export function performAction(payload) {
       return finish({ direction: dir, pages, viewport: viewportInfo() });
     }
 
-    /* —— 表格完整提取（只读） —— */
-    case 'extract_table': {
-      const tables = collectTables();
-      const idx = Number(opts.tableIndex);
-      if (!Number.isInteger(idx) || idx < 1 || idx > tables.length) {
-        return { ok: false, reason: 'bad-table-index', total: tables.length };
-      }
-      const maxLen = opts.maxLen || 50000;
-      if (opts.format === 'rows') {
-        return finish({ tableIndex: idx, total: tables.length, ...tableToRows(tables[idx - 1], maxLen) });
-      }
-      const { text, rowCount, colCount } = tableToMarkdown(tables[idx - 1]);
-      const truncated = text.length > maxLen;
-      return finish({
-        tableIndex: idx, total: tables.length, rowCount, colCount, truncated,
-        data: truncated ? text.slice(0, maxLen) + S.tableTruncated : text,
-      });
-    }
-
-    /* —— 元素精简 HTML（只读） —— */
-    case 'get_html': {
-      const got = resolveElement(opts.ref, false);
-      if (got.err) return { ok: false, reason: got.err };
-      const maxLen = opts.maxLen || 4000;
-      const ALLOWED = {
-        id: 1, class: 1, href: 1, src: 1, alt: 1, title: 1, role: 1,
-        type: 1, name: 1, value: 1, placeholder: 1, 'data-action': 1, 'data-testid': 1,
-      };
-      // 属性白名单 + 长值截断：保留结构语义，去掉框架生成的巨量噪音属性
-      function filterAttrs(node) {
-        for (const attr of Array.prototype.slice.call(node.attributes)) {
-          const n = attr.name.toLowerCase();
-          if (ALLOWED[n] || n.indexOf('aria-') === 0) {
-            if (attr.value.length > 80) node.setAttribute(attr.name, attr.value.slice(0, 80) + '…');
-          } else {
-            node.removeAttribute(attr.name);
-          }
-        }
-      }
-      const clone = got.el.cloneNode(true);
-      // 克隆只带着 HTML 里写的初值；输入框与文本框换成当前值，密码框打码（克隆与原件结构一一对应）
-      const fieldsOf = (root) => [root, ...root.querySelectorAll('input,textarea')]
-        .filter((n) => n.tagName === 'INPUT' || n.tagName === 'TEXTAREA');
-      const liveFields = fieldsOf(got.el);
-      const cloneFields = fieldsOf(clone);
-      filterAttrs(clone);
-      (function strip(node) {
-        for (const child of Array.prototype.slice.call(node.childNodes)) {
-          if (child.nodeType === 8) { child.remove(); continue; } // 注释
-          if (child.nodeType !== 1) continue;
-          const tag = child.tagName.toUpperCase();
-          if (tag === 'SCRIPT' || tag === 'STYLE' || tag === 'NOSCRIPT') { child.remove(); continue; }
-          filterAttrs(child);
-          strip(child);
-        }
-      })(clone);
-      liveFields.forEach((src, i) => {
-        const dst = cloneFields[i];
-        const type = (src.getAttribute('type') || '').toLowerCase();
-        if (src.tagName === 'TEXTAREA') dst.textContent = src.value;
-        else if (type === 'password') dst.setAttribute('value', src.value ? S.passwordMasked : '');
-        else if (type !== 'checkbox' && type !== 'radio' && type !== 'hidden') dst.setAttribute('value', src.value);
-      });
-
-      let html = (clone.outerHTML || '').replace(/\s+/g, ' ').replace(/> </g, '><').trim();
-      const truncated = html.length > maxLen;
-      if (truncated) html = html.slice(0, maxLen) + S.htmlTruncated;
-      return finish({ ref: opts.ref, name: nameOf(got.el), truncated, data: html });
-    }
-
     /* —— 调试通道：定位点击点 —— */
     case 'locate': {
       const changed = verifyExpect('click');
       if (changed) return changed;
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
       const box = got.box;
@@ -1138,7 +941,7 @@ export function performAction(payload) {
       // 文字输入在这里复验：聚焦之后紧接着就是真实输入。按键不带 of，在随后的 probe 里复验
       const changed = opts.of ? verifyExpect(opts.of) : null;
       if (changed) return changed;
-      const got = resolveElement(opts.ref, true);
+      const got = resolveElement(opts.ref);
       if (got.err) return { ok: false, reason: got.err };
       const el = got.el;
       const name = nameOf(el);

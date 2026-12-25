@@ -76,6 +76,7 @@ body {
 .pill-btn {
   display: inline-flex;
   align-items: center;
+  flex-shrink: 0;
   gap: 6px;
   height: 28px;
   padding: 0 12px;
@@ -96,11 +97,12 @@ body {
   color: var(--text);
 }
 
-/* 描边圆钮（设置） */
+/* 描边圆钮（历史、导出、设置） */
 .round-btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  flex-shrink: 0;
   width: 28px;
   height: 28px;
   border: 1px solid var(--border);
@@ -110,9 +112,14 @@ body {
   cursor: pointer;
 }
 
-.round-btn:hover {
+.round-btn:hover:not(:disabled) {
   border-color: var(--accent);
   color: var(--accent);
+}
+
+.round-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
 }
 
 /* ========== 页面胶囊（顶部栏左侧）与已读取内容浮层 ========== */
@@ -1608,9 +1615,91 @@ body {
 .history-item-del:hover:not(:disabled) { color: var(--negative); }
 .history-item-del:disabled { cursor: default; }
 
-/* 浮层开着时历史钮保持高亮（与页面胶囊的 .open 同语义） */
+/* 浮层开着时圆钮保持高亮（历史钮、导出钮与页面胶囊的 .open 同语义） */
 .round-btn.open {
   border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* ========== 导出会话浮层（与历史浮层同一形态，右对齐挂在顶部栏下方） ========== */
+.export-pop {
+  position: fixed;
+  top: 48px;
+  right: var(--gap);
+  width: min(276px, calc(100vw - var(--gap) * 2));
+  padding: 6px;
+  z-index: 6;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: 0 8px 24px rgba(26, 26, 26, 0.14);
+}
+
+.export-pop-head {
+  padding: 4px 8px 6px;
+  font-size: 10px;
+  font-weight: 500;
+  letter-spacing: 0.12em;
+  color: var(--text-3);
+}
+
+.export-item {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 6px 7px 8px;
+  border-radius: var(--radius-sm);
+}
+
+.export-item + .export-item { margin-top: 2px; }
+.export-item:hover { background: var(--neutral-soft); }
+
+.export-item-text {
+  flex: 1;
+  min-width: 0;
+}
+
+.export-item-title {
+  display: block;
+  font-size: 12.5px;
+  font-weight: 500;
+  color: var(--text);
+}
+
+.export-item-desc {
+  display: block;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--text-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.export-item-actions {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 下载与复制保持完全同尺寸、同圆角、同悬停态 */
+.export-action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  color: var(--text-3);
+  cursor: pointer;
+}
+
+.export-action:hover,
+.export-action:focus-visible {
+  background: var(--accent-soft);
   color: var(--accent);
 }
 

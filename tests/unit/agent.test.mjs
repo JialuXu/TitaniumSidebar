@@ -492,6 +492,7 @@ test('第 45 条：等待重试期间点停止，不再发请求', async (ctx) =
   const { events } = await turn({ signal: controller.signal, retryDelays: [50, 50] });
   assert.equal(fetches.length, 1);
   assert.equal(events.at(-1).aborted, true);
+  assert.equal(events.at(-1).message._aborted, true);
 });
 
 /* ========== 回合中途出错的收口、跳转门控取用户亲手写下的文字 ========== */

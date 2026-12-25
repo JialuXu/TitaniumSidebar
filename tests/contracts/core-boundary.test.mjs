@@ -3,7 +3,8 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import { CORE_DIR, corePath, coreUrl } from '../helpers/core.mjs';
+import { CORE_DIR, EXTENSION_DIR, corePath, coreUrl } from '../helpers/core.mjs';
+import { buildToolDefs } from '../../extension/core/tools.js';
 
 const CORE_FILES = fs.readdirSync(CORE_DIR).filter((f) => f.endsWith('.js')).sort();
 const src = (f) => fs.readFileSync(corePath(f), 'utf8');
@@ -20,6 +21,8 @@ const codeLines = (text) => text.split('\n')
 const INJECTED = [
   { file: 'snapshot.js', name: 'snapshotPage' },
   { file: 'actions.js', name: 'performAction' },
+  { file: 'extract-table.js', name: 'extractTable' },
+  { file: 'element-html.js', name: 'getElementHtml' },
   { file: 'highlight.js', name: 'highlightElement' },
   { file: 'text-highlight.js', name: 'highlightText' },
   { file: 'settle.js', name: 'waitForSettle' },
@@ -71,7 +74,8 @@ for (const { file, name } of INJECTED) {
 }
 
 test('INJECTED 清单没有漏登记：外壳与执行驱动注入的函数都在清单里', () => {
-  const shell = fs.readFileSync(new URL('../sidepanel.js', CORE_DIR), 'utf8');
+  const shell = fs.readdirSync(EXTENSION_DIR).filter((f) => f.endsWith('.js'))
+    .map((f) => fs.readFileSync(new URL(f, EXTENSION_DIR), 'utf8')).join('\n');
   const injected = new Set([...shell.matchAll(/\binjectFunc\(\s*[\w.]+\s*,\s*(\w+)/g)].map((m) => m[1]));
   injected.delete('func'); // injectFunc 自身的定义
   // 执行驱动（extension/drivers/）经构造时传入的 inject 注入
@@ -83,4 +87,25 @@ test('INJECTED 清单没有漏登记：外壳与执行驱动注入的函数都�
   assert.ok(injected.size > 0, '没在外壳里找到 injectFunc 的调用，检查方式需要跟着外壳一起改');
   const listed = new Set(INJECTED.map((i) => i.name));
   assert.deepEqual([...injected].filter((n) => !listed.has(n)), []);
+});
+
+test('单步与批量按键枚举、合成事件与调试通道的键名和键码一致', () => {
+  const defs = buildToolDefs({ actions: true }).map((d) => d.function);
+  const props = (name) => defs.find((f) => f.name === name).parameters.properties;
+  const names = [...props('press_key').key.enum].sort();
+  assert.deepEqual([...props('batch_actions').steps.items.properties.key.enum].sort(), names);
+  // 注入函数内的常量不能导出，直接读两处对象字面量，检查每个键的 code 和 keyCode。
+  function keys(file) {
+    const code = fs.readFileSync(new URL(file, EXTENSION_DIR), 'utf8');
+    const block = code.match(/const KEYS = (\{[\s\S]*?\n\s*\});/);
+    assert.ok(block, file);
+    const map = new Function('return ' + block[1])();
+    assert.deepEqual(Object.keys(map).sort(), names, file);
+    return names.map((name) => {
+      const spec = map[name];
+      if (file === 'core/actions.js') assert.equal(spec.key, name);
+      return [spec.code, spec.keyCode];
+    });
+  }
+  assert.deepEqual(keys('core/actions.js'), keys('drivers/cdp.js'));
 });

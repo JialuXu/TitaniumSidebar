@@ -1,8 +1,9 @@
 # macOS 系统文件
 .DS_Store
 
-# 内部方案文档，不公开
+# 本地 AI agent 规则与内部方案文档
 CLAUDE.md
+AGENTS.md
 
 # 打包产物（发版用，不入库）
 *.zip

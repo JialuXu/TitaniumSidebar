@@ -438,6 +438,18 @@ export function digitSafeEdge(s, p) {
   return inRun(q) ? p : q;
 }
 
+// 附件与 snapshotPage 的正文读取使用相同切点。整段落在数字串内时取整串，交给脱敏器。
+export function digitSafeRange(s, { offset, length, limit }) {
+  const start = digitSafeEdge(s, offset);
+  const cap = Math.min(s.length, start + limit);
+  let end = digitSafeEdge(s, Math.min(cap, offset + length));
+  if (end <= start && start < cap) {
+    end = start;
+    while (end < cap && end - start < 40 && DIGIT_RUN.test(s[end])) end++;
+  }
+  return { start, end };
+}
+
 /**
  * 超长文本保留头尾各一半，中间注明省略了多少字；两个切点都不落在数字串中间。
  * 代码输出的结论常在末尾（循环打印之后的汇总），只留开头会把它丢掉。

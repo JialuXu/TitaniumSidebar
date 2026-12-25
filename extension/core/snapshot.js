@@ -37,7 +37,7 @@
  *
  * @param {{ mode?: 'full'|'elements'|'text', session?: string, inheritRefs?: boolean,
  *           maxTextLen?: number, maxScan?: number, maxElements?: number,
- *           offset?: number, length?: number, query?: string, maxResults?: number,
+ *           offset?: number, length?: number, limit?: number, query?: string, maxResults?: number,
  *           i18n?: { textTruncated, checked, mixed, tableMeta } }} [options] 经 executeScript args 传入
  *   maxTextLen 是发给模型的截断长度，maxScan 是采集上限（不传则沿用 maxTextLen*2，
  *   让 `maxTextLen:1` 那条「只要元素映射」的重建路径继续省下文本通道的开销）。
@@ -962,14 +962,17 @@ export function snapshotPage(options) {
       };
     }
 
-    // 读取：起点与终点各过一次 clampEdge。终点按「请求的 offset + length」算而不是
-    // 按夹过的 start 算——相邻两段在同一个点上得到同一个结果，顺序续读与并行分段
-    // 才都严丝合缝（既不留缝也不重叠）。
+    // 相邻两段共用 offset + length 这个切点。起点退让出的数字也占预算，按实际起点再限一次。
     const want = Math.min(Math.max(1, Math.floor(opts.length) || 6000), 200000);
     const o = Math.min(Math.max(0, Math.floor(opts.offset) || 0), textTotal);
     const start = clampEdge(o);
-    let end = clampEdge(Math.min(textTotal, o + want));
-    if (end <= start) end = Math.min(textTotal, o + want); // 整段都陷在一个数字串里：保证前进
+    const cap = Math.min(textTotal, start + (opts.limit || 200000));
+    let end = clampEdge(Math.min(cap, o + want));
+    // 短请求完全落在同一串数字内时，读到串尾再统一脱敏。工具的可用额度至少 1000 字。
+    if (end <= start && start < cap) {
+      end = start;
+      while (end < cap && end - start < 40 && DIGIT_RUN.test(text[end])) end++;
+    }
     return {
       ok: true, url, text: text.slice(start, end),
       start, end, total: textTotal, capped: textCapped, section: sectionAt(start),

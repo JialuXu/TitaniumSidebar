@@ -1,4 +1,4 @@
-// 页面块之外的事实在真实 Chromium 里的采集（验收标准第 42、43 条）
+// 在真实 Chromium 里检查页面事实与正文、附件的读取边界（验收标准第 24、42、43、50 条）
 //
 // 标题两端的格式字符剥掉；够大的画布计数并报最大一块的尺寸，画布的回退内容不进正文、
 // 不编号、不占表格序号。没装 Playwright 时整体跳过，见 tests/README.md。
@@ -6,7 +6,10 @@
 import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotPage } from '../../extension/core/snapshot.js';
-import { performAction } from '../../extension/core/actions.js';
+import { extractTable } from '../../extension/core/extract-table.js';
+import { dispatchToolCall } from '../../extension/core/tools.js';
+import { maskSensitive } from '../../extension/core/masker.js';
+import { BUDGETS } from '../../extension/core/format.js';
 import { setLocale, injectedStrings } from '../../extension/core/i18n.js';
 import { loadPlaywright, inject } from '../helpers/browser.mjs';
 
@@ -42,6 +45,36 @@ describe('页面事实（真实 DOM）', { skip: !playwright && '未安装 playw
   const S = () => injectedStrings();
   const full = () => inject(page, snapshotPage, { mode: 'full', i18n: S() });
 
+  test('第 24、50 条：短片段落在号码内部，页面与附件都返回完整打码串并按实际长度扣账', async () => {
+    const provider = {
+      mask: (s) => maskSensitive(s).text,
+      readPageText: (range) => inject(page, snapshotPage, { mode: 'text', ...range }),
+    };
+    const registered = new Set(['read_page_text', 'read_attachment']);
+    for (const number of ['13812345678', '6222021234567890', '11010119900101123X']) {
+      const text = number + '正文'.repeat(1000);
+      const files = { A1: { name: '样例', kind: 'text', text } };
+      await page.setContent('<p>' + text + '</p>');
+      for (const name of registered) {
+        const read = (turn, offset, length) => dispatchToolCall(
+          { id: 'a', name, arguments: JSON.stringify({ offset, length, attachment_id: 'A1' }) }, provider, turn, registered,
+        );
+        for (const offset of [0, 3]) {
+          const turn = { files };
+          const res = await read(turn, offset, 6);
+          assert.ok(res.toolMessage.content.includes(provider.mask(number)), name);
+          assert.ok(!res.toolMessage.content.includes(number.slice(0, 6)), name);
+          assert.equal(res.meta.data.end, number.length);
+          assert.equal(turn.readChars, number.length);
+          assert.ok((await read(turn, res.meta.data.end, 2)).toolMessage.content.includes('正文'));
+        }
+        const limited = { files, readChars: BUDGETS.readPerTurn - 1000 };
+        assert.equal((await read(limited, 4, 3000)).meta.data.end, 1000);
+        assert.equal(limited.readChars, BUDGETS.readPerTurn);
+      }
+    }
+  });
+
   test('第 42 条：标题前缀的零宽字符与尾部 BOM 剥掉，中间的组合 emoji 不动', async () => {
     await page.setContent('<!doctype html><meta charset="utf-8"><body><p>正文</p></body>');
     await page.evaluate(() => {
@@ -68,7 +101,7 @@ describe('页面事实（真实 DOM）', { skip: !playwright && '未安装 playw
     assert.equal(snap.text.includes('回退内容里的表'), false);
     assert.equal(snap.elements.some((e) => e.name === '回退按钮'), false);
     assert.equal(snap.stats.tables, 1);
-    const res = await inject(page, performAction, { action: 'extract_table', tableIndex: 1, i18n: S() });
+    const res = await inject(page, extractTable, { tableIndex: 1, i18n: S() });
     assert.equal(res.total, 1);
     assert.ok(res.data.includes('看得见的表'), res.data);
     const fresh = await inject(page, snapshotPage, { mode: 'elements', session: snap.session, i18n: S() });

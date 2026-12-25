@@ -7,14 +7,16 @@
 // provider 接口：
 //   —— 感知 ——
 //   searchInPage({ query, maxResults })  → snapshotPage text 模式的搜索返回值
-//   readPageText({ offset, length })     → snapshotPage text 模式的读取返回值
+//   readPageText({ offset, length, limit }) → snapshotPage text 模式的读取返回值
 //   listElements()                       → { elements, viewport?, stats? }（当前页全部元素，范围与关键词在这里过滤）
 //   highlight({ ref })                   → highlightElement 返回值
+//   extractTable({ tableIndex, maxLen, format? }) → 表格 Markdown 或二维数组（format:'rows'）
+//   getElementHtml({ ref, maxLen })      → 按当前映射读取的精简 HTML
 //   captureScreenshot()                  → { dataUrl, markCount, viewport }
 //   waitForPage({ seconds })             → 页面变化（另带 waitedMs：实际等了多久）
 //   mask(text)                           → string（未开脱敏时为恒等函数）
 //   —— 代码执行 ——
-//   runCode({ code, tables, timeoutMs, signal })
+//   runCode({ code, tables, fileTables?, timeoutMs, signal })
 //                                        → { stdout, stderr, exitCode } | { timedOut: true } | { aborted: true }
 //                                           代码在与页面、网络隔离的沙箱里运行；tables 已逐格脱敏
 //   —— 页内动作（注入 performAction）——
@@ -40,7 +42,7 @@
 
 import {
   formatElements, formatSearchResults, formatReadResult, formatPageStatus, formatPageChange, formatTabs, BUDGETS,
-  TOGGLE_ROLES, formatCodeResult, clipMiddle, digitSafeEdge,
+  TOGGLE_ROLES, formatCodeResult, clipMiddle, digitSafeRange,
 } from './format.js';
 import { t, q } from './i18n.js';
 import { guardAction, guardBrowserAction } from './action-guard.js';
@@ -515,17 +517,422 @@ export function mergePageChanges(changes) {
   return { ...last, newElements, changedElements };
 }
 
-/** 动作结果尾部统一附上页面变化摘要 */
-function withChange(text, change) {
+// 各分支只返回内容与活动行数据，工具消息的角色、调用 id 与历史标记由分发器统一装配。
+const failure = (content, data = {}) => ({ ok: false, content, data });
+
+// 跳转摘要已经把新页地址和字数交给模型，后续按位置读取以新页为准。
+function withChange(text, change, turn) {
+  if (change?.navigated) {
+    turn.url = change.url || '';
+    turn.textTotal = change.stats?.textTotal || 0;
+  }
   const tail = formatPageChange(change);
   return tail ? `${text}\n${tail}` : text;
+}
+
+// 页内单步、批量每一步和浏览器级动作共享本回合的拒绝记录与中止信号。
+function guardOptions(args, provider, turn) {
+  return {
+    declared: args.irreversible === true || args.irreversible === 'true',
+    confirm: provider.confirm ? (request, signal) => provider.confirm(request, signal) : null,
+    denials: turn.guardDenials || (turn.guardDenials = new Set()),
+    signal: turn.signal,
+  };
+}
+
+function guardedAct(spec, args, provider, turn, step) {
+  return guardAction({
+    ...guardOptions(args, provider, turn),
+    payload: spec.payload(args),
+    inspect: provider.inspect ? (p) => provider.inspect(p) : null,
+    execute: (p) => provider.act(p),
+    step,
+  });
+}
+
+async function runAction(spec, args, provider, turn) {
+  const { result, change } = await guardedAct(spec, args, provider, turn);
+  const data = spec.ui(args);
+  if (!result?.ok) {
+    if (result?.guarded) data.guarded = true;
+    return failure(provider.mask(describeFailure(result, args)), { ...data, reason: result?.reason });
+  }
+  data.navigated = Boolean(change?.navigated);
+  Object.assign(data, spec.data(args, result, change));
+  const text = spec.text(args, result, change) + fallbackNote(result);
+  return { ok: true, content: provider.mask(withChange(text, change, turn)), data };
+}
+
+// 批量动作：逐步执行，失败或遇到 batchHalt 就停；每步一行结果，末尾一份合并后的页面变化
+async function runBatch(args, provider, turn) {
+  const steps = Array.isArray(args.steps) ? args.steps : [];
+  const total = steps.length;
+  const data = { total, done: 0 };
+  if (!total) return failure(t('res.batchEmpty'), data);
+  if (total > MAX_BATCH_STEPS) return failure(t('res.batchTooMany', { max: MAX_BATCH_STEPS }), data);
+
+  const lines = [];
+  const changes = [];
+  const step = (n, text) => lines.push(t('res.batchStep', { n, text: text.replace(/\n/g, '\n   ') }));
+  let noEffect = 0;
+  let tail = '';
+  for (let i = 0; i < total; i++) {
+    const a = steps[i] && typeof steps[i] === 'object' ? steps[i] : {};
+    const spec = Object.hasOwn(PAGE_ACTIONS, a.action) && PAGE_ACTIONS[a.action];
+    const failAt = (text, reason) => {
+      step(i + 1, text);
+      data.reason = reason;
+      tail = t('res.batchFailed', { n: i + 1, rest: total - i - 1 });
+    };
+    if (!spec) { failAt(t('res.batchBadStep', { action: String(a.action || '') }), 'bad-step'); break; }
+    let outcome;
+    try {
+      outcome = await guardedAct(spec, a, provider, turn, i + 1);
+    } catch (err) {
+      failAt((err && err.message) || t('res.toolFailed'), 'error');
+      break;
+    }
+    const { result, change } = outcome || {};
+    if (!result?.ok) {
+      if (result?.guarded) data.guarded = true;
+      failAt(describeFailure(result, a), result?.reason || 'error');
+      break;
+    }
+    data.done = i + 1;
+    step(i + 1, spec.text(a, result, change) + fallbackNote(result));
+    if (spec.data(a, result, change).noEffect) noEffect++;
+    if (change) changes.push(change);
+    const halt = batchHalt(change);
+    if (halt && i < total - 1) { tail = t('res.batchStopped', { n: i + 1, reason: halt, rest: total - i - 1 }); break; }
+  }
+
+  const merged = mergePageChanges(changes);
+  data.navigated = Boolean(merged && merged.navigated);
+  if (noEffect) data.noEffect = noEffect;
+  const text = [t('res.batchHead', { done: data.done, total }), ...lines, tail].filter(Boolean).join('\n');
+  return { ok: !data.reason, data, content: provider.mask(merged ? withChange(text, merged, turn) : text) };
+}
+
+// 页面表格与附件表格同一脱敏口径：入口逐格打码并统计，代码里与模型看到的一致
+function maskCellRows(rawRows, provider) {
+  let masked = 0;
+  const rows = (rawRows || []).map((row) => row.map((cell) => {
+    const s = String(cell == null ? '' : cell);
+    const safe = provider.mask(s);
+    if (safe !== s) masked++;
+    return safe;
+  }));
+  return { rows, masked };
+}
+
+// 代码执行：取表并逐格脱敏 → 沙箱运行 → 截断。
+// 脱敏只在入口做：表格逐格过脱敏，代码拿到的页面数据与模型看到的同一口径（只在输出端脱敏的话，
+// 代码把号码逐位插入空格再打印就能绕过）。代码出自模型、表格已打码，输出里带不出模型没见过的号码，
+// 输出因此原样交回；再整段过一遍脱敏只会误伤算出来的数（150 亿元的合计正好是 1[3-9] 开头的 11 位数）
+async function runCode(args, provider, turn) {
+  const code = typeof args.code === 'string' ? args.code : '';
+  // 只给一个序号时也照收：函数调用能力弱的模型常把数组写成单个整数
+  const indexes = args.tables == null ? [] : [].concat(args.tables).map(Number);
+  const fileRefs = args.file_tables == null ? [] : [].concat(args.file_tables).map((x) => String(x).trim()).filter(Boolean);
+  const data = { seconds: CODE_TIMEOUT_MS / 1000 };
+  const fail = (reason, content) => failure(content, { ...data, reason });
+  if (!code.trim()) {
+    return fail('empty-code', t('res.codeEmpty'));
+  }
+  if (code.length > MAX_CODE_LENGTH) {
+    return fail('code-too-large', t('res.codeTooLarge', { max: MAX_CODE_LENGTH }));
+  }
+  if (indexes.some((n) => !Number.isInteger(n))) {
+    return fail('bad-tables', t('res.codeBadTables'));
+  }
+  if (indexes.length > MAX_CODE_TABLES) {
+    return fail('too-many-tables', t('res.codeTooManyTables', { max: MAX_CODE_TABLES }));
+  }
+  if (indexes.length + fileRefs.length > MAX_CODE_TABLES) {
+    return fail('too-many-tables', t('res.codeTableCap', { max: MAX_CODE_TABLES }));
+  }
+
+  const tables = [];
+  const notes = [];
+  for (const index of indexes) {
+    const result = await provider.extractTable({ tableIndex: index, maxLen: BUDGETS.table, format: 'rows' });
+    if (!result || !result.ok) {
+      // 传了几张表时要说清是哪一张没取到，以及代码一行都没跑
+      return fail(result?.reason || 'error', t('res.codeTableFailed', { index, reason: describeFailure(result, args) }));
+    }
+    const { rows, masked } = maskCellRows(result.rows, provider);
+    tables.push(rows);
+    // 首行随结果报给模型：序号是按模型上次看到的结构骨架给的，页面此后插进一张表就会错位，
+    // 而表格内容模型看不到，只有首行能让它认出取到的是不是那张表
+    notes.push({ index, rows: result.rowCount, cols: result.colCount, kept: result.keptRows, masked, head: (rows[0] || []).join(' | ') });
+  }
+
+  // 附件表格句柄形如 A1:1（附件 A1 的第 1 个工作表，1 起计）；按请求顺序进 fileTables[0]、fileTables[1]
+  const sessionFiles = turn.files || {};
+  const allHandles = [];
+  for (const [fid, f] of Object.entries(sessionFiles)) {
+    (f.sheets || []).forEach((_, si) => allHandles.push(`${fid}:${si + 1}`));
+  }
+  const fileTablesOut = [];
+  const fileNotes = [];
+  for (const rawRef of fileRefs) {
+    const m = /^([A-Za-z]+\d+):(\d+)$/.exec(rawRef);
+    const fileId = m ? m[1].toUpperCase() : '';
+    const sheetIdx = m ? Number(m[2]) - 1 : -1;
+    const file = sessionFiles[fileId] || sessionFiles[rawRef.split(':')[0]] || null;
+    const sheet = file && Array.isArray(file.sheets) ? file.sheets[sheetIdx] : null;
+    if (!sheet) {
+      return fail('bad-file-tables', t('res.codeFileBadRef', { ref: rawRef, refs: allHandles.slice(0, 30).join(', ') || '—' }));
+    }
+    const { rows, masked } = maskCellRows(sheet.rows, provider);
+    fileTablesOut.push(rows);
+    const colCount = sheet.colCount || rows.reduce((mx, r) => Math.max(mx, r.length), 0);
+    fileNotes.push({
+      label: `${fileId}:${sheetIdx + 1}`, rows: sheet.rowCount ?? rows.length, cols: colCount,
+      kept: rows.length, masked, head: (rows[0] || []).join(' | '),
+    });
+  }
+
+  let res;
+  try {
+    res = await provider.runCode({
+      code, tables, ...(fileTablesOut.length ? { fileTables: fileTablesOut } : {}),
+      timeoutMs: CODE_TIMEOUT_MS, signal: turn.signal,
+    });
+  } catch (err) {
+    return fail('sandbox-error', (err && err.message) || t('res.toolFailed'));
+  }
+  if (res.aborted) {
+    return fail('aborted', t('res.codeAborted'));
+  }
+  if (res.timedOut) data.reason = 'timeout';
+  else if (res.exitCode) data.reason = 'code-error';
+  // 活动行报的行数含错误输出：只用 console.warn / error 输出的代码，模型拿到的并不是「没有输出」
+  data.lines = `${res.stdout || ''}\n${res.stderr || ''}`.split('\n').filter((l) => l.trim()).length;
+  const text = formatCodeResult({ tables: notes, fileTables: fileNotes, result: res, timeoutMs: CODE_TIMEOUT_MS });
+  return { ok: !data.reason, data, content: clipMiddle(text, BUDGETS.code) };
+}
+
+/* ========== 页面与附件分段读取 ========== */
+
+// 两种读取共享同一本账。先把长度规整成正整数再限额，避免注入端把 0.5 取整到 0 后改用默认长度。
+// length 是模型想读多少，limit 是数字边界调整后也不能超过的实际字数。成功后才扣账。
+function readWindow(args, turn) {
+  const left = BUDGETS.readPerTurn - (turn.readChars || 0);
+  if (left < 1000) return null;
+  const limit = Math.min(left, BUDGETS.readMax);
+  const raw = Number(args.length);
+  const want = Number.isFinite(raw) && raw > 0 ? Math.max(1, Math.floor(raw)) : BUDGETS.read;
+  const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
+  return { offset, length: Math.min(want, limit), limit };
+}
+
+async function readPageText(args, provider, turn) {
+  const range = readWindow(args, turn);
+  if (!range) return failure(t('res.readBudget'), { budget: true });
+  const res = await provider.readPageText(range);
+  if (!res?.ok) return failure(describeFailure(res, args), { offset: range.offset, reason: res?.reason });
+
+  // 位置是「模型上次看到的那份正文」的坐标；页面换了或长度变了就可能已经漂了
+  const { start, end, total, url, section } = res;
+  const drifted = (turn.url && url && turn.url !== url) || (turn.textTotal && total && turn.textTotal !== total);
+  const content = provider.mask(formatReadResult(res, { warning: drifted ? t('res.readStale') : '' }));
+  turn.readChars = (turn.readChars || 0) + res.text.length;
+  turn.url = url;
+  turn.textTotal = total;
+  return { ok: true, content, data: { start, end, total, section }, fields: { _read: { start, end, url } } };
+}
+
+function readAttachment(args, provider, turn) {
+  const id = String(args.attachment_id || '').trim();
+  const files = turn.files || {};
+  const file = files[id] || files[id.toUpperCase()];
+  if (!file) {
+    return failure(t('res.attachNotFound', { id, ids: Object.keys(files).join(', ') || '—' }), { reason: 'no-file' });
+  }
+  const range = readWindow(args, turn);
+  if (!range) return failure(t('res.readBudget'), { budget: true });
+  const full = attachmentTextOf(file);
+  const total = full.length;
+  if (range.offset >= total) {
+    return failure(t('res.attachOutOfRange', { offset: range.offset, total }), { reason: 'out-of-range' });
+  }
+  const { start, end } = digitSafeRange(full, range);
+  const data = { name: file.name, start, end, total };
+  const truncNote = (file.truncated || file.storageTruncated) ? '\n' + t('res.attachTruncated') : '';
+  const content = provider.mask(`${t('res.attachReadHead', data)}${truncNote}\n${full.slice(start, end)}`);
+  turn.readChars = (turn.readChars || 0) + (end - start);
+  // 附件与页面正文一起按预算收口，换页只作废 _read（见 conversation.js）。
+  return { ok: true, content, data, fields: { _attachRead: { start, end } } };
+}
+
+/* ========== 其余感知工具 ========== */
+
+async function runPerception(name, args, provider, turn) {
+  switch (name) {
+    case 'find_in_page': {
+      const query = String(args.query || '').trim();
+      if (!query) return failure(t('res.missingQuery'));
+      const res = await provider.searchInPage({ query, maxResults: args.max_results });
+      const ok = Boolean(res && res.ok);
+      const outsideTotal = (res && res.outside && res.outside.total) || 0;
+      const data = { query, total: ((res && res.total) || 0) + outsideTotal };
+      return { ok, data, content: provider.mask(formatSearchResults(res, query)) };
+    }
+
+    case 'list_elements': {
+      const scope = args.scope === 'page' ? 'page' : 'viewport';
+      const query = args.query ? String(args.query).trim() : '';
+      const res = await provider.listElements();
+      const elements = filterElements(res.elements, { scope, query });
+      const data = { scope, count: elements.length, total: elements.length };
+      const header = t('res.listHead', {
+        scope: t(scope === 'viewport' ? 'res.scopeViewport' : 'res.scopePage'),
+        filter: query ? t('res.listFilter', { query }) : '',
+        total: elements.length,
+      });
+      const status = formatPageStatus(res.viewport, res.stats);
+      const legend = elements.some((e) => e.isNew) ? t('res.newLegend') : '';
+      const head = [status, legend, header].filter(Boolean).join('\n');
+      // query 过滤 = 模型在钻取具体某几个元素，此时逐项列出（不折叠同构组）
+      return { ok: true, data, content: provider.mask(head + '\n' + formatElements(elements, { total: elements.length, collapse: !query })) };
+    }
+
+    case 'highlight_element': {
+      const ref = Number(args.ref);
+      const res = await provider.highlight({ ref });
+      if (res && res.ok) {
+        const data = { ref, name: res.name };
+        return { ok: true, data, content: provider.mask(t('res.highlighted', { ref, name: res.name ? ` "${res.name}"` : '' })) };
+      }
+      const data = { ref, reason: res && res.reason };
+      return failure(provider.mask(describeFailure(res, args)), data);
+    }
+
+    case 'extract_table': {
+      const idx = Number(args.table_index);
+      const result = await provider.extractTable({ tableIndex: idx, maxLen: BUDGETS.table });
+      if (!result || !result.ok) {
+        const data = { tableIndex: idx, reason: result && result.reason };
+        return failure(provider.mask(describeFailure(result, args)), data);
+      }
+      const data = { tableIndex: idx, rowCount: result.rowCount, colCount: result.colCount };
+      const head = t('res.tableHead', {
+        index: idx, total: result.total, rows: result.rowCount, cols: result.colCount,
+      });
+      return { ok: true, data, content: provider.mask(head + '\n' + (result.data || t('res.tableEmpty'))) };
+    }
+
+    case 'get_element_html': {
+      const ref = Number(args.ref);
+      const maxLen = Math.min(Number(args.max_len) || BUDGETS.html, 20000);
+      const result = await provider.getElementHtml({ ref, maxLen });
+      if (!result || !result.ok) {
+        const data = { ref, reason: result && result.reason };
+        return failure(provider.mask(describeFailure(result, args)), data);
+      }
+      const data = { ref, name: result.name };
+      const head = t('res.htmlHead', { ref, name: result.name ? ` "${result.name}"` : '' });
+      return { ok: true, data, content: provider.mask(`${head}\n${result.data}`) };
+    }
+
+    case 'wait_for_page': {
+      const seconds = Math.min(Math.max(Math.round(Number(args.seconds)) || 3, 1), MAX_WAIT_SECONDS);
+      const change = await provider.waitForPage({ seconds });
+      const waited = Math.max(1, Math.round((change.waitedMs || 0) / 1000));
+      const data = { seconds: waited, settled: !change.loading, navigated: Boolean(change.navigated) };
+      // 稳定了就明说；没稳定的话 formatPageChange 末尾会带上「内容仍在变动」的提醒
+      const head = t('res.waited', { s: waited, settled: change.loading ? '' : t('res.waitedSettled') });
+      return { ok: true, data, content: provider.mask(withChange(head, change, turn)) };
+    }
+
+    case 'capture_screenshot': {
+      const shot = await provider.captureScreenshot();
+      const { w, h } = shot.viewport;
+      const followUpMessage = {
+        role: 'user',
+        content: [
+          { type: 'text', text: t('res.shotInject') },
+          { type: 'image_url', image_url: { url: shot.dataUrl } },
+        ],
+        _kind: 'tool-image',
+      };
+      const content = t('res.shotDone', { w, h, count: shot.markCount });
+      return { ok: true, data: { markCount: shot.markCount, w, h }, content, followUpMessage };
+    }
+    default:
+      return failure(t('res.unknownTool', { name }));
+  }
+}
+
+/* ========== 浏览器级动作 ========== */
+
+async function runBrowserTool(name, args, provider, turn) {
+  // 跳转、新开与关闭标签页先经确认，其他动作直接交给外壳。
+  const guarded = async (payload, execute) => {
+    const { result } = await guardBrowserAction({
+      ...guardOptions(args, provider, turn),
+      from: turn.url || '', userText: turn.userText || '', payload, execute,
+    });
+    return result;
+  };
+
+  if (name === 'list_tabs') {
+    const tabs = await provider.listTabs();
+    return { ok: true, content: provider.mask(formatTabs(tabs)), data: { count: tabs.length } };
+  }
+  if (name === 'close_tab') {
+    const tabId = args.tab_id == null ? null : Number(args.tab_id);
+    // 没有 tabInfo 的外壳说不清标签页的来历，按「不是 AI 打开的」请用户确认
+    const tab = provider.tabInfo ? await provider.tabInfo({ tabId }) : { id: tabId, title: '', url: '', opened: false };
+    const gate = await guarded({ action: name, tab }, () => provider.closeTab({ tabId }));
+    if (!gate.ok) return failure(describeFailure(gate, args), { tabId, guarded: gate.guarded, reason: gate.reason });
+    const { remaining, change } = gate.value;
+    const head = t('res.closedTab', { which: tabId == null ? t('res.closedWorkTab') : ` ${tabId}`, remaining });
+    const data = { tabId, navigated: Boolean(change?.navigated) };
+    return { ok: true, content: provider.mask(withChange(head, change, turn)), data };
+  }
+
+  let head, change;
+  const data = { navigated: true };
+  switch (name) {
+    case 'navigate':
+    case 'open_tab': {
+      const url = String(args.url || '').trim();
+      if (!HTTP_URL.test(url)) return failure(t('sys.badUrl'));
+      const open = name === 'open_tab';
+      const gate = await guarded({ action: name, url }, () => open ? provider.openTab({ url }) : provider.navigate({ url }));
+      if (!gate.ok) return failure(describeFailure(gate, args), { url, guarded: gate.guarded, reason: gate.reason });
+      data.url = url;
+      change = gate.value;
+      head = t(open ? 'res.openedTab' : 'res.navigated', { url });
+      break;
+    }
+    case 'go_back':
+      change = await provider.goBack();
+      head = t('res.wentBack');
+      break;
+    case 'refresh':
+      change = await provider.refresh();
+      head = t('res.refreshed');
+      break;
+    case 'switch_tab':
+      data.tabId = Number(args.tab_id);
+      change = await provider.switchTab({ tabId: data.tabId });
+      head = t('res.switchedTab', { id: data.tabId });
+      break;
+    default:
+      return failure(t('res.unknownTool', { name }));
+  }
+  data.title = change?.title;
+  return { ok: true, content: provider.mask(withChange(head, change, turn)), data };
 }
 
 /**
  * 执行一次工具调用，产出回填消息历史所需的对象。
  * @param {{ id: string, name: string, arguments: string }} call llm-client 拼装好的调用
  * @param {object} provider 外壳注入的执行接口（见文件头注释）
- * @param {{ readChars?: number, url?: string, textTotal?: number, signal?: AbortSignal, userText?: string }} [turn]
+ * @param {{ readChars?: number, url?: string, textTotal?: number, signal?: AbortSignal, userText?: string, files?: object }} [turn]
  *   本回合的读取账本与「模型手里那份页面」的基准：外壳在回合开始时按 sentPage 填好，
  *   读取时对不上就给模型一句告警（位置会随页面变化漂移，不变式 9）。
  *   userText 是用户在本会话里亲手写下的文字：跳转到它提过的网站不必再确认（见 guardBrowserAction）。
@@ -541,496 +948,45 @@ function withChange(text, change) {
  * }>}
  */
 export async function dispatchToolCall(call, provider, turn = {}, registered = new Set()) {
-  const meta = { name: call.name, args: null, ok: false, data: {} };
-  const reply = (content, followUpMessage) => ({
-    toolMessage: { role: 'tool', tool_call_id: call.id, content },
+  const { id, name } = call;
+  let args = null;
+  const reply = ({ content, data, ok, fields, followUpMessage }) => ({
+    toolMessage: { role: 'tool', tool_call_id: id, content, ...fields },
     ...(followUpMessage ? { followUpMessage } : {}),
-    meta,
+    meta: { name, args, ok, data },
   });
 
-  if (!registered.has(call.name)) {
-    meta.data = { reason: 'not-registered' };
-    return reply(t('res.notRegistered', { name: call.name }));
+  if (!registered.has(name)) {
+    return reply(failure(t('res.notRegistered', { name }), { reason: 'not-registered' }));
   }
-
-  // 参数解析容错：坏 JSON 不中断循环，把错误还给模型让它自我纠正
-  let args = {};
   try {
     args = call.arguments ? JSON.parse(call.arguments) : {};
   } catch {
-    return reply(t('res.badJson'));
+    return reply(failure(t('res.badJson')));
   }
-  meta.args = args;
-
-  // 跳转之后模型手里的基准就换成新页了（跳转摘要本身带着新页的正文字数），
-  // 不同步的话后面每次读取都会误报「位置可能已过期」。
-  const withChangeSynced = (text, change) => {
-    if (change && change.navigated) {
-      turn.url = change.url || '';
-      turn.textTotal = change.stats ? change.stats.textTotal : 0;
-    }
-    return withChange(text, change);
-  };
-
-  // 页内动作都经门控：点击与回车先预检，高风险的请用户批准后才执行（core/action-guard.js）。
-  // 放在 core 而不是外壳的 provider.act 里：任何外壳只要实现 provider，就带着这道门
-  const denials = turn.guardDenials || (turn.guardDenials = new Set());
-  const declaredBy = (a) => a.irreversible === true || a.irreversible === 'true';
-  const guardedAct = (spec, a, step) => guardAction({
-    payload: spec.payload(a),
-    declared: declaredBy(a),
-    inspect: provider.inspect ? (p) => provider.inspect(p) : null,
-    confirm: provider.confirm ? (request, signal) => provider.confirm(request, signal) : null,
-    execute: (p) => provider.act(p),
-    denials,
-    signal: turn.signal,
-    step,
-  });
-
-  // 浏览器级动作同样经门控：离开当前网站、网址又不是用户给的，关闭不是 AI 打开的标签页，或模型声明了不可逆。
-  // 没通过时把原因记进活动行数据，文案与页内动作的确认失败同一套
-  const guardedBrowser = async (payload, execute) => {
-    const { result } = await guardBrowserAction({
-      payload, declared: declaredBy(args), from: turn.url || '', userText: turn.userText || '',
-      confirm: provider.confirm ? (request, signal) => provider.confirm(request, signal) : null,
-      execute, denials, signal: turn.signal,
-    });
-    if (!result.ok) meta.data = { url: payload.url, reason: result.reason };
-    return result;
-  };
-
-  // 页内单步动作的公共壳：失败映射成可读文案，成功拼「结果描述 + 页面变化摘要」
-  const doAct = async (spec) => {
-    const { result, change } = await guardedAct(spec, args);
-    meta.data = spec.ui(args);
-    if (!result || !result.ok) {
-      meta.data.reason = result && result.reason;
-      return reply(provider.mask(describeFailure(result, args)));
-    }
-    meta.ok = true;
-    meta.data.navigated = Boolean(change && change.navigated);
-    Object.assign(meta.data, spec.data(args, result, change));
-    return reply(provider.mask(withChangeSynced(spec.text(args, result, change) + fallbackNote(result), change)));
-  };
-
-  // 批量动作：逐步执行，失败或遇到 batchHalt 就停；每步一行结果，末尾一份合并后的页面变化
-  const doBatch = async () => {
-    const steps = Array.isArray(args.steps) ? args.steps : [];
-    const total = steps.length;
-    meta.data = { total, done: 0 };
-    if (!total) return reply(t('res.batchEmpty'));
-    if (total > MAX_BATCH_STEPS) return reply(t('res.batchTooMany', { max: MAX_BATCH_STEPS }));
-
-    const lines = [];
-    const changes = [];
-    const step = (n, text) => lines.push(t('res.batchStep', { n, text: text.replace(/\n/g, '\n   ') }));
-    let noEffect = 0;
-    let tail = '';
-    for (let i = 0; i < total; i++) {
-      const a = steps[i] && typeof steps[i] === 'object' ? steps[i] : {};
-      const spec = PAGE_ACTIONS[a.action];
-      const failAt = (text, reason) => {
-        step(i + 1, text);
-        meta.data.reason = reason;
-        tail = t('res.batchFailed', { n: i + 1, rest: total - i - 1 });
-      };
-      if (!spec) { failAt(t('res.batchBadStep', { action: String(a.action || '') }), 'bad-step'); break; }
-      let outcome;
-      try {
-        outcome = await guardedAct(spec, a, i + 1);
-      } catch (err) {
-        failAt((err && err.message) || t('res.toolFailed'), 'error');
-        break;
-      }
-      const { result, change } = outcome || {};
-      if (!result || !result.ok) { failAt(describeFailure(result, a), result && result.reason); break; }
-      meta.data.done = i + 1;
-      step(i + 1, spec.text(a, result, change) + fallbackNote(result));
-      if (spec.data(a, result, change).noEffect) noEffect++;
-      if (change) changes.push(change);
-      const halt = batchHalt(change);
-      if (halt && i < total - 1) { tail = t('res.batchStopped', { n: i + 1, reason: halt, rest: total - i - 1 }); break; }
-    }
-
-    const merged = mergePageChanges(changes);
-    meta.ok = !meta.data.reason;
-    meta.data.navigated = Boolean(merged && merged.navigated);
-    if (noEffect) meta.data.noEffect = noEffect;
-    const text = [t('res.batchHead', { done: meta.data.done, total }), ...lines, tail].filter(Boolean).join('\n');
-    return reply(provider.mask(merged ? withChangeSynced(text, merged) : text));
-  };
-
-  // 代码执行：取表并逐格脱敏 → 沙箱运行 → 截断。
-  // 脱敏只在入口做：表格逐格过脱敏，代码拿到的页面数据与模型看到的同一口径（只在输出端脱敏的话，
-  // 代码把号码逐位插入空格再打印就能绕过）。代码出自模型、表格已打码，输出里带不出模型没见过的号码，
-  // 输出因此原样交回；再整段过一遍脱敏只会误伤算出来的数（150 亿元的合计正好是 1[3-9] 开头的 11 位数）
-  const doRunCode = async () => {
-    const code = typeof args.code === 'string' ? args.code : '';
-    // 只给一个序号时也照收：函数调用能力弱的模型常把数组写成单个整数
-    const indexes = args.tables == null ? [] : [].concat(args.tables).map(Number);
-    const fileRefs = args.file_tables == null ? [] : [].concat(args.file_tables).map((x) => String(x).trim()).filter(Boolean);
-    meta.data = { seconds: CODE_TIMEOUT_MS / 1000 };
-    if (!code.trim()) {
-      meta.data.reason = 'empty-code';
-      return reply(t('res.codeEmpty'));
-    }
-    if (code.length > MAX_CODE_LENGTH) {
-      meta.data.reason = 'code-too-large';
-      return reply(t('res.codeTooLarge', { max: MAX_CODE_LENGTH }));
-    }
-    if (indexes.some((n) => !Number.isInteger(n))) {
-      meta.data.reason = 'bad-tables';
-      return reply(t('res.codeBadTables'));
-    }
-    if (indexes.length > MAX_CODE_TABLES) {
-      meta.data.reason = 'too-many-tables';
-      return reply(t('res.codeTooManyTables', { max: MAX_CODE_TABLES }));
-    }
-    if (indexes.length + fileRefs.length > MAX_CODE_TABLES) {
-      meta.data.reason = 'too-many-tables';
-      return reply(t('res.codeTableCap', { max: MAX_CODE_TABLES }));
-    }
-
-    // 页面表格与附件表格同一脱敏口径：入口逐格打码并统计，代码里与模型看到的一致
-    const maskCellRows = (rawRows) => {
-      let masked = 0;
-      const rows = (rawRows || []).map((row) => row.map((cell) => {
-        const s = String(cell == null ? '' : cell);
-        const safe = provider.mask(s);
-        if (safe !== s) masked++;
-        return safe;
-      }));
-      return { rows, masked };
-    };
-
-    const tables = [];
-    const notes = [];
-    for (const index of indexes) {
-      const { result } = await provider.act({ action: 'extract_table', tableIndex: index, maxLen: BUDGETS.table, format: 'rows' });
-      if (!result || !result.ok) {
-        meta.data.reason = (result && result.reason) || 'error';
-        // 传了几张表时要说清是哪一张没取到，以及代码一行都没跑
-        return reply(t('res.codeTableFailed', { index, reason: describeFailure(result, args) }));
-      }
-      const { rows, masked } = maskCellRows(result.rows);
-      tables.push(rows);
-      // 首行随结果报给模型：序号是按模型上次看到的结构骨架给的，页面此后插进一张表就会错位，
-      // 而表格内容模型看不到，只有首行能让它认出取到的是不是那张表
-      notes.push({ index, rows: result.rowCount, cols: result.colCount, kept: result.keptRows, masked, head: (rows[0] || []).join(' | ') });
-    }
-
-    // 附件表格句柄形如 A1:1（附件 A1 的第 1 个工作表，1 起计）；按请求顺序进 fileTables[0]、fileTables[1]
-    const sessionFiles = turn.files || {};
-    const allHandles = [];
-    for (const [fid, f] of Object.entries(sessionFiles)) {
-      (f.sheets || []).forEach((_, si) => allHandles.push(`${fid}:${si + 1}`));
-    }
-    const fileTablesOut = [];
-    const fileNotes = [];
-    for (const rawRef of fileRefs) {
-      const m = /^([A-Za-z]+\d+):(\d+)$/.exec(rawRef);
-      const fileId = m ? m[1].toUpperCase() : '';
-      const sheetIdx = m ? Number(m[2]) - 1 : -1;
-      const file = sessionFiles[fileId] || sessionFiles[rawRef.split(':')[0]] || null;
-      const sheet = file && Array.isArray(file.sheets) ? file.sheets[sheetIdx] : null;
-      if (!sheet) {
-        meta.data.reason = 'bad-file-tables';
-        return reply(t('res.codeFileBadRef', { ref: rawRef, refs: allHandles.slice(0, 30).join(', ') || '—' }));
-      }
-      const { rows, masked } = maskCellRows(sheet.rows);
-      fileTablesOut.push(rows);
-      const colCount = sheet.colCount || rows.reduce((mx, r) => Math.max(mx, r.length), 0);
-      fileNotes.push({
-        label: `${fileId}:${sheetIdx + 1}`, rows: sheet.rowCount ?? rows.length, cols: colCount,
-        kept: rows.length, masked, head: (rows[0] || []).join(' | '),
-      });
-    }
-
-    let res;
-    try {
-      res = await provider.runCode({
-        code, tables, ...(fileTablesOut.length ? { fileTables: fileTablesOut } : {}),
-        timeoutMs: CODE_TIMEOUT_MS, signal: turn.signal,
-      });
-    } catch (err) {
-      meta.data.reason = 'sandbox-error';
-      return reply((err && err.message) || t('res.toolFailed'));
-    }
-    if (res.aborted) {
-      meta.data.reason = 'aborted';
-      return reply(t('res.codeAborted'));
-    }
-    meta.ok = !res.timedOut && !res.exitCode;
-    if (res.timedOut) meta.data.reason = 'timeout';
-    else if (res.exitCode) meta.data.reason = 'code-error';
-    // 活动行报的行数含错误输出：只用 console.warn / error 输出的代码，模型拿到的并不是「没有输出」
-    meta.data.lines = `${res.stdout || ''}\n${res.stderr || ''}`.split('\n').filter((l) => l.trim()).length;
-    const text = formatCodeResult({ tables: notes, fileTables: fileNotes, result: res, timeoutMs: CODE_TIMEOUT_MS });
-    return reply(clipMiddle(text, BUDGETS.code));
-  };
 
   try {
-    switch (call.name) {
-      /* ================= 感知组 ================= */
-      case 'find_in_page': {
-        const query = String(args.query || '').trim();
-        if (!query) return reply(t('res.missingQuery'));
-        const res = await provider.searchInPage({ query, maxResults: args.max_results });
-        meta.ok = Boolean(res && res.ok);
-        const outsideTotal = (res && res.outside && res.outside.total) || 0;
-        meta.data = { query, total: ((res && res.total) || 0) + outsideTotal };
-        return reply(provider.mask(formatSearchResults(res, query)));
-      }
-
-      case 'read_page_text': {
-        // 保险丝：模型一口气并行读十段会撑爆上下文窗口，而工具结果会留在历史里，
-        // 之后每一条请求都超窗 400——整个会话就此报废。宁可这一轮少读一点。
-        const used = turn.readChars || 0;
-        const left = BUDGETS.readPerTurn - used;
-        if (left < 1000) {
-          meta.data = { budget: true };
-          return reply(t('res.readBudget'));
-        }
-        const want = Math.min(Number(args.length) || BUDGETS.read, BUDGETS.readMax, left);
-        const offset = Math.max(0, Number(args.offset) || 0);
-        const res = await provider.readPageText({ offset, length: want });
-        if (!res || !res.ok) {
-          meta.data = { offset, reason: res && res.reason };
-          return reply(describeFailure(res, args));
-        }
-        // 位置是「模型上次看到的那份正文」的坐标；页面换了或长度变了就可能已经漂了
-        const drifted = (turn.url && res.url && turn.url !== res.url) ||
-          (turn.textTotal && res.total && turn.textTotal !== res.total);
-        turn.readChars = used + res.text.length;
-        turn.url = res.url;
-        turn.textTotal = res.total;
-        meta.ok = true;
-        meta.data = { start: res.start, end: res.end, total: res.total, section: res.section };
-        const text = provider.mask(formatReadResult(res, {
-          warning: drifted ? t('res.readStale') : '',
-        }));
-        // `_read` 标记这条消息是可回收的正文（换页作废 / 跨回合收口，见 core/conversation.js）
-        return { toolMessage: { role: 'tool', tool_call_id: call.id, content: text, _read: { start: res.start, end: res.end, url: res.url } }, meta };
-      }
-
-      case 'read_attachment': {
-        const id = String(args.attachment_id || '').trim();
-        const filesMap = turn.files || {};
-        const file = filesMap[id] || filesMap[id.toUpperCase()] || null;
-        if (!file) {
-          meta.data = { reason: 'no-file' };
-          return reply(t('res.attachNotFound', { id, ids: Object.keys(filesMap).join(', ') || '—' }));
-        }
-        const full = attachmentTextOf(file);
-        const total = full.length;
-        const offset = Math.max(0, Math.floor(Number(args.offset) || 0));
-        if (offset >= total) {
-          meta.data = { reason: 'out-of-range' };
-          return reply(t('res.attachOutOfRange', { offset, total }));
-        }
-        // 与 read_page_text 共用每回合读取保险丝：防模型并行读十段把上下文撑爆
-        const used = turn.readChars || 0;
-        const left = BUDGETS.readPerTurn - used;
-        if (left < 1000) {
-          meta.data = { budget: true };
-          return reply(t('res.readBudget'));
-        }
-        // 切点避开数字串中间（与 snapshot.js 的 clampEdge 同口径）：防跨边界的卡号/身份证号逃过脱敏
-        const start = digitSafeEdge(full, offset);
-        const rawLen = Number(args.length);
-        const want = Math.min(Math.max(1, Number.isFinite(rawLen) && rawLen > 0 ? Math.floor(rawLen) : BUDGETS.read), BUDGETS.readMax, left);
-        const rawEnd = Math.min(total, start + want);
-        let end = rawEnd < total ? digitSafeEdge(full, rawEnd) : total;
-        if (end <= start) end = rawEnd;
-        const slice = full.slice(start, end);
-        turn.readChars = used + slice.length;
-        meta.ok = true;
-        meta.data = { name: file.name, start, end, total };
-        const truncNote = (file.truncated || file.storageTruncated) ? '\n' + t('res.attachTruncated') : '';
-        const text = provider.mask(`${t('res.attachReadHead', { name: file.name, start, end, total })}${truncNote}\n${slice}`);
-        // 打 `_attachRead` 标记：跨回合由 trimRetainedReads 按预算收口（不变式 1）；
-        // 不用 `_read` 是因为附件位置属于文件，换网页时不能把它当旧页正文作废
-        return { toolMessage: { role: 'tool', tool_call_id: call.id, content: text, _attachRead: { start, end } }, meta };
-      }
-
-      case 'list_elements': {
-        const scope = args.scope === 'page' ? 'page' : 'viewport';
-        const query = args.query ? String(args.query).trim() : '';
-        const res = await provider.listElements();
-        const elements = filterElements(res.elements, { scope, query });
-        meta.ok = true;
-        meta.data = { scope, count: elements.length, total: elements.length };
-        const header = t('res.listHead', {
-          scope: t(scope === 'viewport' ? 'res.scopeViewport' : 'res.scopePage'),
-          filter: query ? t('res.listFilter', { query }) : '',
-          total: elements.length,
-        });
-        const status = formatPageStatus(res.viewport, res.stats);
-        const legend = elements.some((e) => e.isNew) ? t('res.newLegend') : '';
-        const head = [status, legend, header].filter(Boolean).join('\n');
-        // query 过滤 = 模型在钻取具体某几个元素，此时逐项列出（不折叠同构组）
-        return reply(provider.mask(head + '\n' + formatElements(elements, { total: elements.length, collapse: !query })));
-      }
-
-      case 'highlight_element': {
-        const ref = Number(args.ref);
-        const res = await provider.highlight({ ref });
-        if (res && res.ok) {
-          meta.ok = true;
-          meta.data = { ref, name: res.name };
-          return reply(provider.mask(t('res.highlighted', { ref, name: res.name ? ` "${res.name}"` : '' })));
-        }
-        meta.data = { ref, reason: res && res.reason };
-        return reply(provider.mask(describeFailure(res, args)));
-      }
-
-      case 'extract_table': {
-        const idx = Number(args.table_index);
-        const { result } = await provider.act({ action: 'extract_table', tableIndex: idx, maxLen: BUDGETS.table });
-        if (!result || !result.ok) {
-          meta.data = { tableIndex: idx, reason: result && result.reason };
-          return reply(provider.mask(describeFailure(result, args)));
-        }
-        meta.ok = true;
-        meta.data = { tableIndex: idx, rowCount: result.rowCount, colCount: result.colCount };
-        const head = t('res.tableHead', {
-          index: idx, total: result.total, rows: result.rowCount, cols: result.colCount,
-        });
-        return reply(provider.mask(head + '\n' + (result.data || t('res.tableEmpty'))));
-      }
-
-      case 'get_element_html': {
-        const ref = Number(args.ref);
-        const maxLen = Math.min(Number(args.max_len) || BUDGETS.html, 20000);
-        const { result } = await provider.act({ action: 'get_html', ref, maxLen });
-        if (!result || !result.ok) {
-          meta.data = { ref, reason: result && result.reason };
-          return reply(provider.mask(describeFailure(result, args)));
-        }
-        meta.ok = true;
-        meta.data = { ref, name: result.name };
-        const head = t('res.htmlHead', { ref, name: result.name ? ` "${result.name}"` : '' });
-        return reply(provider.mask(`${head}\n${result.data}`));
-      }
-
-      case 'wait_for_page': {
-        const seconds = Math.min(Math.max(Math.round(Number(args.seconds)) || 3, 1), MAX_WAIT_SECONDS);
-        const change = await provider.waitForPage({ seconds });
-        const waited = Math.max(1, Math.round((change.waitedMs || 0) / 1000));
-        meta.ok = true;
-        meta.data = { seconds: waited, settled: !change.loading, navigated: Boolean(change.navigated) };
-        // 稳定了就明说；没稳定的话 formatPageChange 末尾会带上「内容仍在变动」的提醒
-        const head = t('res.waited', { s: waited, settled: change.loading ? '' : t('res.waitedSettled') });
-        return reply(provider.mask(withChangeSynced(head, change)));
-      }
-
-      case 'run_javascript':
-        return await doRunCode();
-
-      case 'capture_screenshot': {
-        const shot = await provider.captureScreenshot();
-        meta.ok = true;
-        meta.data = { markCount: shot.markCount, w: shot.viewport.w, h: shot.viewport.h };
-        return reply(
-          t('res.shotDone', { w: shot.viewport.w, h: shot.viewport.h, count: shot.markCount }),
-          {
-            role: 'user',
-            content: [
-              { type: 'text', text: t('res.shotInject') },
-              { type: 'image_url', image_url: { url: shot.dataUrl } },
-            ],
-            _kind: 'tool-image',
-          }
-        );
-      }
-
-      /* ================= 动作组：页内 ================= */
-      case 'click_element':
-      case 'input_text':
-      case 'select_option':
-      case 'press_key':
-      case 'scroll_page':
-        return await doAct(PAGE_ACTION_BY_TOOL[call.name]);
-
-      case 'batch_actions':
-        return await doBatch();
-
-      /* ================= 动作组：浏览器级 ================= */
-      case 'navigate': {
-        const url = String(args.url || '').trim();
-        if (!HTTP_URL.test(url)) return reply(t('sys.badUrl'));
-        const gate = await guardedBrowser({ action: 'navigate', url }, () => provider.navigate({ url }));
-        if (!gate.ok) return reply(describeFailure(gate, args));
-        const change = gate.value;
-        meta.ok = true;
-        meta.data = { url, title: change && change.title, navigated: true };
-        return reply(provider.mask(withChangeSynced(t('res.navigated', { url }), change)));
-      }
-
-      case 'go_back': {
-        const change = await provider.goBack();
-        meta.ok = true;
-        meta.data = { title: change && change.title, navigated: true };
-        return reply(provider.mask(withChangeSynced(t('res.wentBack'), change)));
-      }
-
-      case 'refresh': {
-        const change = await provider.refresh();
-        meta.ok = true;
-        meta.data = { title: change && change.title, navigated: true };
-        return reply(provider.mask(withChangeSynced(t('res.refreshed'), change)));
-      }
-
-      case 'open_tab': {
-        const url = String(args.url || '').trim();
-        if (!HTTP_URL.test(url)) return reply(t('sys.badUrl'));
-        const gate = await guardedBrowser({ action: 'open_tab', url }, () => provider.openTab({ url }));
-        if (!gate.ok) return reply(describeFailure(gate, args));
-        const change = gate.value;
-        meta.ok = true;
-        meta.data = { url, title: change && change.title, navigated: true };
-        return reply(provider.mask(withChangeSynced(t('res.openedTab', { url }), change)));
-      }
-
-      case 'switch_tab': {
-        const tabId = Number(args.tab_id);
-        const change = await provider.switchTab({ tabId });
-        meta.ok = true;
-        meta.data = { tabId, title: change && change.title, navigated: true };
-        return reply(provider.mask(withChangeSynced(t('res.switchedTab', { id: tabId }), change)));
-      }
-
-      case 'close_tab': {
-        const tabId = args.tab_id == null ? null : Number(args.tab_id);
-        // 没有 tabInfo 的外壳说不清标签页的来历，按「不是 AI 打开的」请用户确认
-        const tab = provider.tabInfo ? await provider.tabInfo({ tabId }) : { id: tabId, title: '', url: '', opened: false };
-        const gate = await guardedBrowser({ action: 'close_tab', tab }, () => provider.closeTab({ tabId }));
-        if (!gate.ok) {
-          meta.data.tabId = tabId;
-          return reply(describeFailure(gate, args));
-        }
-        const res = gate.value;
-        meta.ok = true;
-        meta.data = { tabId, navigated: Boolean(res.change && res.change.navigated) };
-        const head = t('res.closedTab', {
-          which: tabId == null ? t('res.closedWorkTab') : ` ${tabId}`,
-          remaining: res.remaining,
-        });
-        return reply(provider.mask(withChangeSynced(head, res.change)));
-      }
-
-      case 'list_tabs': {
-        const tabs = await provider.listTabs();
-        meta.ok = true;
-        meta.data = { count: tabs.length };
-        return reply(provider.mask(formatTabs(tabs)));
-      }
-
+    if (Object.hasOwn(PAGE_ACTION_BY_TOOL, name)) {
+      return reply(await runAction(PAGE_ACTION_BY_TOOL[name], args, provider, turn));
+    }
+    switch (name) {
+      case 'batch_actions': return reply(await runBatch(args, provider, turn));
+      case 'run_javascript': return reply(await runCode(args, provider, turn));
+      case 'read_page_text': return reply(await readPageText(args, provider, turn));
+      case 'read_attachment': return reply(readAttachment(args, provider, turn));
+      case 'navigate':
+      case 'open_tab':
+      case 'close_tab':
+      case 'switch_tab':
+      case 'go_back':
+      case 'refresh':
+      case 'list_tabs':
+        return reply(await runBrowserTool(name, args, provider, turn));
       default:
-        return reply(t('res.unknownTool', { name: call.name }));
+        return reply(await runPerception(name, args, provider, turn));
     }
   } catch (err) {
     // provider 抛出的错误（标签页切换、注入失败、截图失败等）已取词，直接作为工具结果
-    return reply((err && err.message) || t('res.toolFailed'));
+    return reply(failure((err && err.message) || t('res.toolFailed')));
   }
 }

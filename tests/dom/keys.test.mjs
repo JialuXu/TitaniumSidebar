@@ -7,6 +7,7 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotPage } from '../../extension/core/snapshot.js';
 import { performAction } from '../../extension/core/actions.js';
+import { getElementHtml } from '../../extension/core/element-html.js';
 import { setLocale, injectedStrings } from '../../extension/core/i18n.js';
 import { loadPlaywright, fixture, inject } from '../helpers/browser.mjs';
 
@@ -147,10 +148,20 @@ describe('按键补偿（真实 DOM）', { skip: !playwright && '未安装 playw
     assert.equal((await key('ArrowDown', await refFor('#sel'))).effect, null);
   });
 
-  test('get_html 读输入框与文本框的当前值：改过的内容、超过 80 字的值完整给出，密码打码', async () => {
+  test('读取 HTML 要求有效映射，拒绝旧编号和已移除的元素', async () => {
+    const ref = await refFor('#lines');
+    for (const id of [undefined, '', 'old']) {
+      assert.equal((await inject(page, getElementHtml, { ref, session: id })).reason, 'stale');
+    }
+    assert.equal((await inject(page, getElementHtml, { ref: 0, session })).reason, 'bad-ref');
+    await page.locator('#lines').evaluate((el) => el.remove());
+    assert.equal((await inject(page, getElementHtml, { ref, session })).reason, 'gone');
+  });
+
+  test('getElementHtml 读输入框与文本框的当前值：改过的内容、超过 80 字的值完整给出，密码打码', async () => {
     await page.evaluate(() => { document.getElementById('lines').value = '已改过的当前值'; });
-    const html = (ref) => inject(page, performAction, {
-      action: 'get_html', ref, session, maxLen: 4000, i18n: injectedStrings(),
+    const html = (ref) => inject(page, getElementHtml, {
+      ref, session, maxLen: 4000, i18n: injectedStrings(),
     });
     assert.equal((await html(await refFor('#lines'))).data, '<textarea id="lines">已改过的当前值</textarea>');
     assert.ok((await html(await refFor('#long'))).data.includes(`value="${'长'.repeat(120)}"`));
