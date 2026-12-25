@@ -299,6 +299,8 @@ export async function* runAgentTurn({
       if (streamError || !calls || !calls.length || !tools) {
         const message = withReasoning({ role: 'assistant', content: acc });
         if (truncated && !streamError) message._truncated = true;
+        // 区分首字前主动停止与模型正常返回空正文，历史回放时沿用同一提示规则。
+        if (isAbort(streamError) && !acc.trim()) message._aborted = true;
         // 中止不算错误，保留已生成部分；错误文案落在消息上，历史回放时原样重现
         if (streamError && !isAbort(streamError)) message._error = describeError(streamError);
         messages.push(message);

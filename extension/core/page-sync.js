@@ -7,8 +7,7 @@
 //   unreadable 当前页读不到        → 不带内容；此前读过页面时交代一句免得模型拿旧页当现状
 // 比对基准是 sentPage 而不是当前页面状态：AI 操作导致跳转时当前页早已换成新页，
 // 只有 sentPage 记得模型手里停在哪一页（不变式 6）。
-// unreadable 由外壳在快照失败时直接给出（{ kind: 'unreadable', changed }），
-// 其余三种由 decidePageSync 判定；本模块只做纯数据判定与组装，读页面与落库都在外壳。
+// 外壳把快照失败标为 unreadable，四种情况都由 decidePageSync 判定。
 // 读页面用到的约定也在这里：完整快照的参数、等内容就位的预算、快照 → 页面状态（脱敏后）。
 
 import { t, injectedStrings } from './i18n.js';
@@ -142,11 +141,15 @@ export function initialSentPage() {
 /**
  * 比对最新快照与 sentPage，判定携带方式。
  * @param {object} sentPage 模型上次实际看到的页面（initialSentPage 的形状，可带 gone 标记）
- * @param {{ url: string, maskedText: string }} page 最新快照（脱敏后）
+ * @param {{ status?: string, url: string, maskedText: string }} page 最新快照（脱敏后）
  * @param {boolean} loading 读取时页面内容是否仍在变动，随判定结果带出去
- * @returns {{ kind: 'none'|'diff'|'full', first?: boolean, navigated?: boolean, loading?: boolean, diff?: string }}
+ * @returns {{ kind: 'none'|'diff'|'full'|'unreadable', changed?: boolean, first?: boolean, navigated?: boolean, loading?: boolean, diff?: string }}
  */
 export function decidePageSync(sentPage, page, loading) {
+  // 恢复历史时工作页已归零，模型仍持有旧页面。只在第一次失去该上下文时提醒。
+  if (page.status === 'unreadable') {
+    return { kind: 'unreadable', changed: Boolean(sentPage.url && !sentPage.gone) };
+  }
   if (!sentPage.url) return { kind: 'full', first: true, loading };
   // 上一条消息告诉过模型「用户切到了读不到的页面」，现在又读到了：哪怕内容与那时一字不差
   // 也要重发一份，否则模型会一直以为用户还停在受限页上
@@ -163,7 +166,7 @@ export function decidePageSync(sentPage, page, loading) {
  * @param {string} inputText 用户输入
  * @param {object} page 最新快照：{ maskedText, outlineText, url, title, textTotal, textShown, textCapped }
  * @param {object} sentPage 当前的 sentPage
- * @param {object} sync decidePageSync 的结果，或外壳给出的 unreadable
+ * @param {object} sync decidePageSync 的结果
  * @returns {{ content: string, sentPage: object }}
  */
 export function composeSendContent(inputText, page, sentPage, sync) {
@@ -203,7 +206,7 @@ export function composeSendContent(inputText, page, sentPage, sync) {
  * 消息流里交代这次同步的那行浅色小字。只有页面在会话中途真的变了才提示，
  * 首次读取由页面胶囊出现即可说明；读取时内容仍在变动也要让用户知道，
  * 否则回答里的「暂无数据」看起来像是 AI 读错了。没什么可交代时返回空串。
- * @param {object} sync decidePageSync 的结果，或外壳给出的 unreadable
+ * @param {object} sync decidePageSync 的结果
  * @param {string} title 换页时显示的页面标题（外壳按胶囊宽度截好）
  */
 export function describeSyncNote(sync, title) {

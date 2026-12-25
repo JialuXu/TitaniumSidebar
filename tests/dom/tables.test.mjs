@@ -5,7 +5,7 @@
 
 import { describe, test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { performAction } from '../../extension/core/actions.js';
+import { extractTable } from '../../extension/core/extract-table.js';
 import { loadPlaywright, fixture, inject } from '../helpers/browser.mjs';
 
 const playwright = loadPlaywright();
@@ -21,7 +21,7 @@ describe('按行取表（真实 DOM）', { skip: !playwright && '未安装 playw
   });
   after(async () => { if (browser) await browser.close(); });
 
-  const rows = (tableIndex, maxLen) => inject(page, performAction, { action: 'extract_table', tableIndex, format: 'rows', maxLen });
+  const rows = (tableIndex, maxLen) => inject(page, extractTable, { tableIndex, format: 'rows', maxLen });
 
   test('rowspan / colspan 展开成重复值，单元格取原文（竖线不转义、空白压成一个）', async () => {
     const r = await rows(1);
@@ -68,7 +68,7 @@ describe('按行取表（真实 DOM）', { skip: !playwright && '未安装 playw
   });
 
   test('缺省仍返回 Markdown，与 rows 模式互不影响', async () => {
-    const r = await inject(page, performAction, { action: 'extract_table', tableIndex: 1 });
+    const r = await inject(page, extractTable, { tableIndex: 1 });
     assert.match(r.data, /^\| 地区 \| 营收（亿元） \|/);
     assert.ok(r.data.includes('1,500 \\| 预计'));
   });

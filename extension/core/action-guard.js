@@ -154,7 +154,8 @@ export function describeRequest(payload, info, risks, step) {
   return { action, reason: reasonText(risks), details };
 }
 
-const refuse = (reason) => ({ result: { ok: false, reason }, change: null });
+// 只有确认被拦下或执行前复验失败才标记 guarded。预检发现元素消失等仍按普通动作失败处理。
+const refuse = (reason) => ({ result: { ok: false, reason, guarded: true }, change: null });
 
 // 请用户确认，批准了才 run。拒绝记录按 key 记：同一回合再请求同一个就直接拒绝、不再弹窗
 async function approveThen({ key, request, confirm, denials, signal, run }) {
@@ -171,7 +172,10 @@ async function approveThen({ key, request, confirm, denials, signal, run }) {
     if (denials) denials.add(key);
     return refuse('denied');
   }
-  return run();
+  const outcome = await run();
+  const reason = outcome?.result?.reason;
+  if (reason === 'changed' || reason === 'touched') return refuse(reason);
+  return outcome;
 }
 
 /**
@@ -189,7 +193,7 @@ async function approveThen({ key, request, confirm, denials, signal, run }) {
  * @param {AbortSignal} [o.signal]
  * @param {number} [o.step]                 批量动作里的第几步（从 1 起）
  * @returns {Promise<{ result: object|null, change: object|null }>}
- *   未执行时 result 为 { ok: false, reason: denied | changed / touched（执行时复验）| unconfirmed | aborted | 预检的失败原因 }
+ *   确认被拦下时 result 为 { ok: false, reason: denied | changed | touched | unconfirmed | aborted, guarded: true }
  */
 export async function guardAction({ payload, declared = false, inspect, confirm, execute, denials, signal, step }) {
   // 停止之后一步也不再开始：批量动作的每一步都经过这里，回合循环只在两次工具调用之间查中止
@@ -272,7 +276,7 @@ export function classifyBrowserAction(payload, { declared = false, from = '', us
  * @param {() => Promise<any>} o.execute
  * @param {Set<string>} [o.denials]
  * @param {AbortSignal} [o.signal]
- * @returns {Promise<{ result: { ok: true, value: any } | { ok: false, reason: string }, change: null }>}
+ * @returns {Promise<{ result: { ok: true, value: any } | { ok: false, reason: string, guarded: true }, change: null }>}
  */
 export async function guardBrowserAction({ payload, declared = false, from, userText, confirm, execute, denials, signal }) {
   if (signal && signal.aborted) return refuse('aborted');

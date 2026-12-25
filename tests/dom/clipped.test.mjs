@@ -9,6 +9,7 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { snapshotPage } from '../../extension/core/snapshot.js';
 import { performAction } from '../../extension/core/actions.js';
+import { extractTable } from '../../extension/core/extract-table.js';
 import { highlightElement } from '../../extension/core/highlight.js';
 import { setLocale, injectedStrings } from '../../extension/core/i18n.js';
 import { loadPlaywright, fixture, inject } from '../helpers/browser.mjs';
@@ -67,7 +68,7 @@ describe('零尺寸裁剪容器（真实 DOM）', { skip: !playwright && '未安
   test('第 41 条：收起区里的表不计序号，extract_table 的 #1 与骨架一致', async () => {
     const snap = await full();
     assert.equal(snap.stats.tables, 1);
-    const res = await inject(page, performAction, { action: 'extract_table', tableIndex: 1, i18n: S() });
+    const res = await inject(page, extractTable, { tableIndex: 1, i18n: S() });
     assert.equal(res.ok, true);
     assert.equal(res.total, 1);
     assert.ok(res.data.includes('看得见的表'), res.data);

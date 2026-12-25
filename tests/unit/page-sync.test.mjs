@@ -79,9 +79,12 @@ test('第 26 条：读取时仍在加载，页面块前加一句', () => {
 
 test('页面读不到：交代一句并记下，再次可读时无条件重发', () => {
   const first = send(initialSentPage(), page());
-  const gone = composeSendContent('q', page(), first.sentPage, { kind: 'unreadable', changed: true });
+  const unreadable = { ...initialPage(), status: 'unreadable' };
+  const gone = send(first.sentPage, unreadable, 'q');
+  assert.deepEqual(gone.sync, { kind: 'unreadable', changed: true });
   assert.ok(gone.content.startsWith(t('prompt.leadPageGone')));
   assert.equal(gone.sentPage.gone, true);
+  assert.equal(send(gone.sentPage, unreadable, '再问').content, '再问');
 
   // 回到同一页、内容一字不差，也要重发
   const back = send(gone.sentPage, page());
@@ -89,7 +92,7 @@ test('页面读不到：交代一句并记下，再次可读时无条件重发',
   assert.equal(back.sentPage.gone, undefined);
 
   // 页面本来就读不到、也没给模型看过：什么都不说
-  assert.equal(composeSendContent('q', page(), initialSentPage(), { kind: 'unreadable', changed: false }).content, 'q');
+  assert.equal(send(initialSentPage(), unreadable, 'q').content, 'q');
 });
 
 test('第 30 条：只有控件没有正文的页面照样给页面块，之后不重复发', () => {

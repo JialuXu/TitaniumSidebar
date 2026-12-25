@@ -21,7 +21,8 @@ const read = (rel) => fs.readFileSync(new URL(rel, EXTENSION_DIR), 'utf8');
 /** 扩展里全部 .js 源文件（外壳 + core） */
 function extensionScripts() {
   const core = fs.readdirSync(new URL('core/', EXTENSION_DIR)).filter((f) => f.endsWith('.js')).map((f) => `core/${f}`);
-  return ['sidepanel.js', 'background.js', ...core];
+  const shell = fs.readdirSync(EXTENSION_DIR).filter((f) => f.endsWith('.js'));
+  return [...shell, ...core];
 }
 
 test('两套目录的 key 完全一致', () => {

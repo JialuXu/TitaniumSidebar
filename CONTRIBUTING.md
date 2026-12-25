@@ -42,7 +42,7 @@ This is the constraint most PRs get wrong.
 
 **`extension/core/` is platform-independent.** No `chrome.*` anywhere in it, no touching the sidebar's DOM, no assumptions about the runtime. Every module exports pure functions or classes taking and returning plain data. The self-test: *if you deleted the entire extension shell, `core/` should still import and run in an ordinary web page.* That rules out relying on Chromium-only computed properties too — things like `isContentEditable` need an attribute fallback so the code still behaves in a layout-less environment such as jsdom.
 
-**`extension/sidepanel.js` is the shell.** It does exactly three things: render UI and hold state, wire up `chrome.*` APIs, and glue the core modules together. No business logic belongs here. `core/tools.js` defines the tool protocol and dispatch; the actual execution comes in through a provider interface the shell injects.
+**The extension shell** keeps UI state, rendering and core integration in `extension/sidepanel.js`. `extension/tab-provider.js` manages the working tab, page injection, action drivers and navigation. `core/tools.js` defines the tool protocol and dispatches calls through the provider supplied by the shell. Business logic belongs in core.
 
 **`extension/drivers/` executes page actions** behind one interface (`act` / `settle` / `release`, see `drivers/index.js`): `synthetic.js` injects the core functions, `cdp.js` sends real input through `chrome.debugger`. The shell only picks a driver; `core/` never touches `chrome.debugger`, and the debugger channel uses the core's `locate` / `focus` / `probe` actions for everything that happens inside the page. Keep the two paths in their own files so a build without the `debugger` permission is one file deletion away.
 
@@ -52,9 +52,9 @@ The reason for all this: the same capabilities will later be packaged as an embe
 
 ### Injected functions must stay self-contained
 
-`core/snapshot.js`, `highlight.js` and `actions.js` export functions that get serialised whole and injected into the page via `chrome.scripting.executeScript({ func, args })`. Inside those function bodies: **zero module-level references** — no imports, no shared helpers, no constants from the module scope. Return values must be JSON-serialisable; element handles only ever live in the page-side `window.__titanium` (isolated world). `core/sandbox-runner.js` follows the same rule: the shell sends its source to the sandbox page (`extension/sandbox.html`), where it is evaluated inside a Worker.
+`core/snapshot.js`, `highlight.js`, `text-highlight.js`, `settle.js`, `actions.js`, `extract-table.js` and `element-html.js` export functions that get serialised whole and injected into the page via `chrome.scripting.executeScript({ func, args })`. Inside those function bodies: **zero module-level references** — no imports, no shared helpers, no constants from the module scope. Return values must be JSON-serialisable; element handles only ever live in the page-side `window.__titanium` (isolated world). `core/sandbox-runner.js` follows the same rule: the shell sends its source to the sandbox page (`extension/sandbox.html`), where it is evaluated inside a Worker.
 
-This means some logic — the validation chain, table-to-Markdown conversion — exists twice, in `snapshot.js` and again in `actions.js`. **That duplication is deliberate. Do not refactor it into a shared module.** A PR whose whole point is "de-duplicate the injected helpers" will be declined.
+Each injected function validates its own inputs. Both `snapshot.js` and `extract-table.js` convert tables to Markdown. **That duplication is deliberate. Do not refactor it into a shared module.** A PR whose whole point is "de-duplicate the injected helpers" will be declined.
 
 ### Bilingual, always, including the model-facing text
 
@@ -163,7 +163,7 @@ Chrome / Edge ≥ 114，ES2020+，不做老浏览器降级、不加 polyfill。�
 
 **`extension/core/` 是平台无关层。** 里面不出现任何 `chrome.*`，不碰侧边栏的 DOM，不假设运行环境。每个模块用纯函数或类导出，输入输出都是普通数据。自检标准是：*假想删掉整个扩展外壳，`core/` 应该仍能在普通网页里被 import 并跑起来。* 由此推论，也不能依赖只有 Chromium 才有的计算属性 —— 像 `isContentEditable` 这类必须留属性回退，否则在 jsdom 这种没有排版引擎的环境里判定会失效。
 
-**`extension/sidepanel.js` 是外壳。** 它只做三件事：渲染 UI 与维护状态、接线 `chrome.*` API、把 core 模块串起来。业务逻辑一律不写在这里。`core/tools.js` 只定义工具协议与分发，真正的执行靠外壳注入的 provider 接口进来。
+**扩展外壳**由 `extension/sidepanel.js` 维护界面状态、渲染 UI 并串联核心模块。`extension/tab-provider.js` 负责工作标签页、页面注入、动作驱动与导航。`core/tools.js` 定义工具协议，通过外壳注入的 provider 分发调用。业务逻辑留在 core。
 
 **`extension/drivers/` 负责执行页内动作**，对外只有一个接口（`act` / `settle` / `release`，见 `drivers/index.js`）：`synthetic.js` 注入 core 的函数，`cdp.js` 经 `chrome.debugger` 发真实输入。外壳只挑选驱动；`core/` 从不碰 `chrome.debugger`，调试通道在页面里要做的事（定位、聚焦、读光标与滚动）都借 core 的 `locate` / `focus` / `probe` 动作完成。两条路径各在自己的文件里，去掉 `debugger` 权限的构建只需删一个文件。
 
@@ -173,9 +173,9 @@ Chrome / Edge ≥ 114，ES2020+，不做老浏览器降级、不加 polyfill。�
 
 ### 注入函数必须保持自包含
 
-`core/snapshot.js`、`highlight.js`、`actions.js` 导出的函数会被整体序列化，经 `chrome.scripting.executeScript({ func, args })` 注入页面。这些函数体内：**零模块级引用** —— 不能 import、不能调外部辅助函数、不能用模块作用域的常量。返回值必须 JSON 可序列化；元素句柄只存在于页面侧 isolated world 的 `window.__titanium` 里。`core/sandbox-runner.js` 守同一条规矩：外壳把它的源码发给沙箱页（`extension/sandbox.html`），在 Worker 里重新求值。
+`core/snapshot.js`、`highlight.js`、`text-highlight.js`、`settle.js`、`actions.js`、`extract-table.js`、`element-html.js` 导出的函数会被整体序列化，经 `chrome.scripting.executeScript({ func, args })` 注入页面。这些函数体内：**零模块级引用** —— 不能 import、不能调外部辅助函数、不能用模块作用域的常量。返回值必须 JSON 可序列化；元素句柄只存在于页面侧 isolated world 的 `window.__titanium` 里。`core/sandbox-runner.js` 守同一条规矩：外壳把它的源码发给沙箱页（`extension/sandbox.html`），在 Worker 里重新求值。
 
-这意味着有些逻辑 —— 校验链、表格转 Markdown —— 在 `snapshot.js` 和 `actions.js` 里各存了一份。**这份重复是刻意为之，不要抽成公共模块。** 以「消除注入函数里的重复代码」为目的的 PR 会被拒绝。
+各个注入函数自行校验输入。`snapshot.js` 与 `extract-table.js` 都包含表格转 Markdown 的逻辑。**这份重复是刻意为之，不要抽成公共模块。** 以「消除注入函数里的重复代码」为目的的 PR 会被拒绝。
 
 ### 双语必须做全，包括发给模型的文案
 

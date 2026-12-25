@@ -1,18 +1,12 @@
 // core/activity.js —— 工具调用活动行文案（平台无关层）
 //
 // 消息流里每次工具调用以一行活动文案呈现：进行中「正在搜索…」→ 定稿「已搜索：3 处匹配」。
-// 按工具名与阶段取词：run/fail 阶段只有调用参数，done 阶段以 dispatchToolCall 回传的
-// meta.data 为准。定稿文案随 tool 消息落库（外壳的 `_ui` 字段），历史回放原样重现。
+// 进行中按调用参数取词，定稿时结合 dispatchToolCall 回传的 meta.data。
+// 定稿文案随 tool 消息的 _ui 字段落库，历史回放原样重现。
 // 过程时间轴收尾时的摘要行（describeTrace）也在这里。
 // 图标不在这里：SVG 路径是外壳的界面资产，按工具名另取。
 
 import { t } from './i18n.js';
-
-// 经执行前确认的工具，与确认没有通过时的定稿文案
-const GUARDED_TOOLS = {
-  click_element: 1, press_key: 1, input_text: 1, select_option: 1, batch_actions: 1,
-  navigate: 1, open_tab: 1, close_tab: 1,
-};
 
 // 确认没有通过的那一步叫什么：活动行写「点击 [12]：你已拒绝，未执行」这样的一句
 function guardedWhat(name, a, data, ref) {
@@ -24,7 +18,8 @@ function guardedWhat(name, a, data, ref) {
     case 'navigate': return t('act.what.navigate', { url: a.url || '' });
     case 'open_tab': return t('act.what.openTab', { url: a.url || '' });
     case 'close_tab': return t('act.what.closeTab');
-    default: return t('act.what.click', { ref });
+    case 'click_element': return t('act.what.click', { ref });
+    default: return '';
   }
 }
 const GUARD_TEXT = {
@@ -46,8 +41,9 @@ export function describeToolActivity(name, args, phase, data = {}) {
   // 未注册的调用根本没执行，按工具名套「点击失败」之类的文案会让人以为页面被动过
   if (phase === 'fail' && data.reason === 'not-registered') return t('act.notRegistered', { name });
   // 执行前确认没有通过（core/action-guard.js）：同样什么都没做，说清是拒绝、页面变了、用户动过页面还是停止
-  if (phase === 'fail' && GUARD_TEXT[data.reason] && GUARDED_TOOLS[name]) {
-    return t(GUARD_TEXT[data.reason], { what: guardedWhat(name, a, data, ref) });
+  if (phase === 'fail' && data.guarded && GUARD_TEXT[data.reason]) {
+    const what = guardedWhat(name, a, data, ref);
+    if (what) return t(GUARD_TEXT[data.reason], { what });
   }
   switch (name) {
     /* —— 感知类 —— */

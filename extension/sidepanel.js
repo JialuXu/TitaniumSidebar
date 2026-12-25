@@ -1,25 +1,21 @@
 // sidepanel.js —— 扩展外壳：UI 渲染与状态、chrome.* API 接线、把 core 模块串起来。
 // 业务逻辑（提取/脱敏/组装/调用/渲染/校验）全部在 core/。
 
-import { snapshotPage } from './core/snapshot.js';
-import { highlightElement } from './core/highlight.js';
-import { highlightText } from './core/text-highlight.js';
-import { createDrivers, debuggerAvailable } from './drivers/index.js';
+import { createTabProvider, getActiveTab } from './tab-provider.js';
+import { debuggerAvailable } from './drivers/index.js';
 import { createSandboxHost } from './sandbox-host.js';
 import { runSandboxedCode } from './core/sandbox-runner.js';
 import { runAgentTurn, requestCompaction, measureNextRequest, describeError } from './core/agent.js';
 import { describeTrace } from './core/activity.js';
-import { annotateScreenshot } from './core/annotate.js';
 import { prepareImage, MAX_IMAGES, MAX_FILE_BYTES } from './core/images.js';
 import {
   parseAttachment, mergeSessionFiles, formatAttachmentBrief, MAX_FILES_PER_MESSAGE, MAX_FILE_SIZE_BYTES,
 } from './core/attachments.js';
-import { BUDGETS, cleanTitle } from './core/format.js';
 import { maskSensitive } from './core/masker.js';
 import { hasUserInput, lastTurnHasWrites, rewindLastTurn } from './core/conversation.js';
 import {
   initialSentPage, decidePageSync, composeSendContent, describeSyncNote,
-  initialPage, pageFromSnapshot, fullSnapshotArgs, MAX_ELEMENTS, SETTLE, loadingOf,
+  initialPage, pageFromSnapshot,
 } from './core/page-sync.js';
 import { parseCompactCommand } from './core/compact.js';
 import { testConnection } from './core/llm-client.js';
@@ -34,6 +30,7 @@ import { listSkills, suggestSkills, suggestionKey } from './core/skills.js';
 import {
   createHistoryStore, HistoryTooLargeError, newSessionId, buildSessionRecord, formatHistoryTime,
 } from './core/history.js';
+import { exportConversation } from './core/export.js';
 import {
   t, setLocale, detectLocale, injectedStrings, LOCALES, LOCALE_LABELS, HTML_LANG,
 } from './core/i18n.js';
@@ -93,7 +90,8 @@ const state = {
   ui: {
     phase: 'idle', autoScroll: true, ctxExpanded: false,
     plusMenuOpen: false, plusMenuView: 'root',
-    historyOpen: false, // 历史会话浮层是否展开（与页面胶囊浮层互斥）
+    historyOpen: false, // 历史会话浮层是否展开（与页面胶囊/导出浮层互斥）
+    exportOpen: false,  // 导出会话浮层是否展开（与页面胶囊/历史浮层互斥）
   },
   abortController: null,
   toolsBroken: false, // 接口不支持 tools（收到过 400/422），本会话降级纯文本；保存配置时重置
@@ -104,7 +102,7 @@ const state = {
   sessionCreatedAt: 0,
   saveWarnedFor: null, // 已提示过「未能保存到历史」的 sessionId：同一段会话只提示一次
   // 上下文用量：calib 是按接口套记的校准系数（分词器是模型的属性，跨会话沿用）；
-  // warned 是本段会话已提示到的档位，只在升档时提示；usage 是最近一次测量，供「+」菜单显示
+  // usage 是最近一次测量，供用量提示与「+」菜单显示
   ctx: { calib: { profileId: '', ratio: 1 }, usage: null },
   // URL 建议：items 为当前命中的 [{ id, host }]；dismissed 记「host|skillId」，本会话不再建议
   suggest: { items: [], dismissed: new Set() },
@@ -113,7 +111,7 @@ const state = {
 /* ========== DOM 引用 ========== */
 const els = {};
 [
-  'btn-new-chat', 'btn-settings', 'btn-context', 'ctx-chip-text', 'ctx-dot',
+  'btn-new-chat', 'btn-export-chat', 'export-pop', 'btn-settings', 'btn-context', 'ctx-chip-text', 'ctx-dot',
   'ctx-detail', 'ctx-detail-title', 'ctx-detail-url', 'ctx-detail-stats',
   'ctx-detail-outline', 'ctx-detail-text', 'ctx-meter', 'ctx-meter-text', 'ctx-meter-btn',
   'chat', 'welcome', 'config-hint', 'btn-goto-settings', 'input', 'btn-send',
@@ -339,483 +337,22 @@ function updateContextChip(transient) {
   }
 }
 
-/* ========== 页面提取（chrome.* 接线） ========== */
-// 无法注入脚本的页面：浏览器内部页、扩展页、商店页等
-function isRestrictedUrl(url) {
-  if (!url) return true;
-  return (
-    /^(chrome|edge|about|devtools|view-source|chrome-extension|edge-extension|moz-extension):/i.test(url) ||
-    url.startsWith('https://chromewebstore.google.com') ||
-    url.startsWith('https://microsoftedge.microsoft.com/addons')
-  );
-}
-
-// 取当前激活标签页；受限页返回 null
-async function getActiveTab() {
-  let tab;
-  try {
-    [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  } catch {
-    return null;
-  }
-  if (!tab || !tab.id || isRestrictedUrl(tab.url)) return null;
-  return tab;
-}
-
-// 对目标标签页注入 core 导出的自包含函数（snapshotPage/highlightElement，以及驱动里的 performAction/waitForSettle），
-// args 需为 JSON 可序列化数据。失败统一返回 null，由调用方归一处理。
-async function injectFunc(tabId, func, args) {
-  try {
-    const results = await chrome.scripting.executeScript({
-      target: { tabId },
-      func,
-      args: args ? [args] : [],
-    });
-    return (results && results[0] && results[0].result) || null;
-  } catch {
-    return null;
-  }
-}
-
-// 完整快照当前激活标签页（文本 + 结构骨架 + 元素映射重建）。
-// 失败（受限页/注入被拒/无可读内容）统一返回 null，由调用方归一为「页面不可读」。
-// 返回值另带 loading：页面在预算内没有稳定下来（见 awaitPageReady），调用方据此在
-// 消息里交代一句，免得模型把「暂无数据」当成页面的真实内容。
-async function snapshotCurrentTab() {
-  const active = await getActiveTab();
-  if (!active) return null;
-  // 用户常常是刚点开一个页面就提问，此刻文档未必加载完、数据多半还没回来。
-  // 发送前的等待预算给得紧（用户在等回复）：静下来就立刻读，等不到就带着标记读。
-  // 等文档 complete 的上限也收紧：挂着长轮询 iframe 的页面 status 会一直是 loading，
-  // 不能让这种页每次发送都白等；文档本身是否解析完由稳定判定里的 readyState 兜住。
-  const { tab, settle } = await awaitPageReady(active.id, SETTLE.send, 1500);
-  if (!tab || isRestrictedUrl(tab.url)) return null;
-  // 每条消息发送前都会走这里重读一次。仍是同一标签页的同一网址时按指纹继承旧编号，
-  // 模型在会话中已经见过的 ref 才不会因为一次例行重读而集体作废；换了页面则干净重编。
-  const inheritRefs = tab.id === state.page.tabId && tab.url === state.page.url;
-  const result = await injectFunc(tab.id, snapshotPage, fullSnapshotArgs({ inheritRefs }));
-  // 只有控件、没有正文的页面（纯表单、登录页）照样可读：snapshotPage 在正文与元素都为空时才返回 ok:false
-  if (!result || !result.ok) return null;
-  return { ...result, tabId: tab.id, loading: loadingOf(settle) };
-}
-
-// 把一次 full 快照写入 state.page（脱敏 + 命中合并，见 core/page-sync.js）
-function applySnapshot(snap, tabId) {
-  state.page = pageFromSnapshot(snap, { tabId, mask: state.config.maskEnabled });
-}
-
-/* ========== 感知工具 provider（chrome.* 接线，执行由 core/tools.js 调度） ========== */
-
-// 工具执行前置校验：当前激活标签页必须仍是快照来源页（截图截的就是激活页，必须守卫）
-async function requireSnapshotTab() {
-  const tab = await getActiveTab();
-  if (!tab) throw new Error(t('sys.restrictedPage'));
-  if (state.page.tabId !== null && tab.id !== state.page.tabId) {
-    throw new Error(t('sys.tabSwitched'));
-  }
-  return tab;
-}
-
-// 改动页面与浏览器的动作执行前再看一眼总开关：工具在请求发出时就已注册，用户在回合中途
-// （包括等待确认期间）关掉开关后，此后的动作与跳转都不再执行
-function requireActionsOn() {
-  if (!state.config.actionsEnabled) throw new Error(t('sys.actionsOff'));
-}
-
-// 刷新元素快照：老元素保号、新元素续编；session 过期或缺失（页面已导航、
-// 或恢复历史会话后 page 已归零）时自动全量重建，模型据此拿到当前页面的有效编号。
-// 全量重建的结果带 rebuilt：状态基准随之重置，这一次比不出「哪些元素变了」
-async function refreshedElements(tab) {
-  let res = await injectFunc(tab.id, snapshotPage, {
-    mode: 'elements', session: state.page.session, maxElements: MAX_ELEMENTS, i18n: injectedStrings(),
-  });
-  if (res && res.ok === false && res.reason === 'stale') {
-    // maxTextLen 给最小值：全量重建只为拿元素映射，不需要文本通道的开销。
-    // inheritRefs 让指纹相同的元素继承旧编号——SPA 重渲染后模型手里的 ref 仍然有效。
-    const full = await injectFunc(tab.id, snapshotPage, {
-      mode: 'full', maxTextLen: 1, maxElements: MAX_ELEMENTS, inheritRefs: true, i18n: injectedStrings(),
-    });
-    if (full && full.ok) {
-      state.page.session = full.session;
-      // session 与工作标签页是一对：只更 session 不认领 tabId 的话，page 归零后的路径
-      // （恢复历史会话 + 重新生成）会一直绕过 tabId 守卫，用户中途切页也没人拦。
-      if (state.page.tabId === null) state.page.tabId = tab.id;
-      res = { ok: true, elements: full.elements, viewport: full.viewport, stats: full.stats, rebuilt: true };
-    }
-  }
-  if (!res || !res.ok) throw new Error(t('sys.elementsUnreadable'));
-  return res;
-}
-
-/* ========== 动作后的页面变化同步 ========== */
-
-const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
-
-// 轮询到标签页加载完成（导航是异步的，动作返回时新页面往往还没开始加载）
-async function waitForTabComplete(tabId, timeoutMs) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    let tab = null;
-    try { tab = await chrome.tabs.get(tabId); } catch { return null; }
-    if (tab.status === 'complete') return tab;
-    await sleep(150);
-  }
-  try { return await chrome.tabs.get(tabId); } catch { return null; }
-}
-
-/* ========== 页内动作的执行驱动（合成事件通道 / 调试通道，见 drivers/index.js） ========== */
-
-const drivers = createDrivers(injectFunc);
-
-// 调试通道只在开启页面操作、且设置里打开了它时启用；没有 debugger 权限的构建里恒为合成事件通道
-function driver() {
-  return drivers.pick(Boolean(state.config.actionsEnabled && state.config.debuggerEnabled));
-}
-
-// 等页面就位（预算见 core/page-sync.js 的 SETTLE）；调试通道附加着时还会等这次动作发出的请求返回。
-// 失败（受限页、文档中途被换掉）返回 null
-async function settleTab(tabId, budget) {
-  const res = await driver().settle(tabId, budget);
-  return res && res.ok ? res : null;
-}
-
-// 等到页面就位：先等文档加载完成，再等内容稳定。稳定判定注入在导航中途会失败
-// （旧文档被换掉），那就等新文档完成后再判一次；仍不成就带着「未稳定」继续——
-// 等待只能让结果更准，不能卡住回合。返回的 tab 是等待之后重新取的：SPA 的 pushState
-// 往往发生在等待期间，url 得以此为准。loadTimeoutMs 为 0 表示不等文档（输入类动作）。
-async function awaitPageReady(tabId, budget, loadTimeoutMs) {
-  let tab = await waitForTabComplete(tabId, loadTimeoutMs);
-  if (!tab) return { tab: null, settle: null };
-  let settle = await settleTab(tabId, budget);
-  if (!settle && loadTimeoutMs > 0) {
-    tab = await waitForTabComplete(tabId, loadTimeoutMs);
-    if (!tab) return { tab: null, settle: null };
-    settle = await settleTab(tabId, budget);
-  }
-  try { tab = await chrome.tabs.get(tabId); } catch { return { tab: null, settle: null }; }
-  return { tab, settle };
-}
-
-// 页面已跳转：全量重建快照并整体更新 state.page。
-// 新页全文刻意不在本回合塞给模型（回合内 token 会爆，tool 消息对之间也插不进 user 消息），
-// 而是留给下一条用户消息——那时 state.sentPage 与新页网址不符，自动携带新页全文。
-async function rebuildPageAfterNavigation(tab) {
-  if (!tab || !tab.id || isRestrictedUrl(tab.url)) {
-    state.page = { ...state.page, status: 'unreadable', tabId: tab && tab.id ? tab.id : state.page.tabId };
-    updateContextChip();
-    return { navigated: true, restricted: true };
-  }
-  const snap = await injectFunc(tab.id, snapshotPage, fullSnapshotArgs());
-  if (!snap || !snap.ok) {
-    state.page = { ...state.page, status: 'unreadable', tabId: tab.id };
-    updateContextChip();
-    return { navigated: true, restricted: true };
-  }
-  applySnapshot(snap, tab.id);
-  updateContextChip();
-  return {
-    navigated: true, title: snap.title, url: snap.url,
-    viewport: snap.viewport, stats: snap.stats,
-  };
-}
-
-// AI 打开的标签页：open_tab 新开的、页内动作顺带打开的（target=_blank / window.open）。
-// 关闭这些不必再问用户；别的标签页是用户自己的，关之前要确认（core/action-guard.js）。
-// 标签页编号在浏览器这次运行期间不重复，只记在内存里，随侧边栏关闭清空
-const agentTabs = new Set();
-
-// 记下工作页在动作期间打开的新标签页（target=_blank / window.open 的 openerTabId 指向它）。
-// 动作注入前开始记、页面同步完停，只有这些标签页才算「本动作打开的」。
-function watchOpenedTabs(openerId) {
-  const ids = new Set();
-  const onCreated = (tab) => { if (tab.openerTabId === openerId) ids.add(tab.id); };
-  chrome.tabs.onCreated.addListener(onCreated);
-  return { ids, stop: () => chrome.tabs.onCreated.removeListener(onCreated) };
-}
-
-// 动作执行后感知页面变化，产出给模型的变化摘要。
-// mayNavigate：点击/回车这类可能触发跳转的动作要等文档加载完成；输入/选择不等文档，
-// 但同样等内容稳定——联想下拉、校验提示都是输入后几百毫秒才出现的。
-// budget：稳定判定的预算，wait_for_page 按模型要求的秒数传入。
-// opened：本动作打开的标签页（watchOpenedTabs），只有它们会被收养为新的工作页。
-// ref：按 ref 的动作所作用的元素，未跳转时把它稳定后的状态作为 target 带回（点击回读勾选态用）。
-async function syncAfterAction({ mayNavigate, budget = SETTLE.action, opened = new Set(), ref = null }) {
-  if (mayNavigate) await sleep(300); // 静默期：给导航启动留出时间，否则会读到旧页面的 complete 状态
-
-  // 激活页换了：本动作打开的新标签页收养为工作页；用户自己切过去的不跟随。
-  // 悄悄跟过去，模型会以为那一页是自己点出来的，接着在用户正在看的页面上动手。
-  // 不跟随时只在结果里交代一句，同批后续调用由 tabId 守卫拦下，让模型去问用户
-  let active = null;
-  try { [active] = await chrome.tabs.query({ active: true, currentWindow: true }); } catch { /* 忽略 */ }
-  const switched = Boolean(active && active.id && active.id !== state.page.tabId);
-  const adopted = switched && opened.has(active.id);
-  const userSwitched = switched && !adopted ? { title: active.title || '', url: active.url || '' } : null;
-  if (adopted) state.page.tabId = active.id;
-
-  const { tab, settle } = await awaitPageReady(state.page.tabId, budget, mayNavigate || adopted ? 8000 : 0);
-  if (!tab) return { navigated: true, restricted: true, userSwitched };
-  const loading = loadingOf(settle);
-
-  if (adopted || (tab.url && tab.url !== state.page.url)) {
-    return { ...(await rebuildPageAfterNavigation(tab)), loading, userSwitched };
-  }
-
-  // 未跳转：增量刷新，把新出现的元素（带 * 标记）与状态变了的已有元素报告给模型
-  try {
-    const snap = await refreshedElements(tab);
-    return {
-      navigated: false,
-      newElements: snap.elements.filter((e) => e.isNew),
-      changedElements: snap.elements.filter((e) => e.changes),
-      target: ref == null || snap.rebuilt ? null : snap.elements.find((e) => e.ref === ref) || null,
-      // 批量动作合并逐步变化时据此剔除已经消失的新元素；编号整体重建后批量动作就此停下
-      liveRefs: snap.elements.map((e) => e.ref),
-      rebuilt: Boolean(snap.rebuilt),
-      viewport: snap.viewport,
-      stats: snap.stats,
-      loading,
-      userSwitched,
-    };
-  } catch {
-    return { navigated: false, newElements: [], loading, userSwitched };
-  }
-}
-
-// 导航类动作的统一收尾：等文档加载完成、内容就位 → 全量重建 → 返回变化摘要
-async function afterNavigation(tabId) {
-  state.page.tabId = tabId;
-  await sleep(400); // 让导航真正开始，否则会读到旧页面的 complete 状态
-  const { tab, settle } = await awaitPageReady(tabId, SETTLE.action, 10000);
-  return { ...(await rebuildPageAfterNavigation(tab)), loading: loadingOf(settle) };
-}
-
-let lastCaptureAt = 0; // 上次 captureVisibleTab 的时间戳（配额限流用）
-
+/* ========== 工具执行接口 ========== */
+const tabs = createTabProvider(state, updateContextChip);
 // run_javascript 的执行通道：隐藏的沙箱页 iframe，代码在它的 Worker 里运行（见 sandbox-host.js）
 const sandbox = createSandboxHost({ src: 'sandbox.html', runner: String(runSandboxedCode) });
 
 const provider = {
+  ...tabs.provider,
   // 所有走文本通道的工具结果发给模型前统一脱敏（截图无法脱敏，见设置项说明）
   mask: (t) => (state.config.maskEnabled ? maskSensitive(t).text : t),
 
-  async searchInPage({ query, maxResults }) {
-    const tab = await requireSnapshotTab();
-    // text 模式与 <页面内容> 走同一段文本通道，命中位置因此与骨架里的 @位置同一坐标系
-    const res = await injectFunc(tab.id, snapshotPage, {
-      mode: 'text', maxScan: BUDGETS.scan, query, maxResults, i18n: injectedStrings(),
-    });
-    if (!res) throw new Error(t('sys.searchFailed'));
-    return res;
-  },
-
-  async readPageText({ offset, length }) {
-    const tab = await requireSnapshotTab();
-    // text 模式不碰 window.__titanium、不需要 session：恢复历史会话后（page 已归零）
-    // 照样能读，这一点与搜索一致；也因此不在这里认领 tabId。
-    const res = await injectFunc(tab.id, snapshotPage, {
-      mode: 'text', maxScan: BUDGETS.scan, offset, length, i18n: injectedStrings(),
-    });
-    if (!res) throw new Error(t('sys.readFailed'));
-    return res;
-  },
-
-  // 范围与关键词过滤在 core/tools.js，这里交出当前页全部元素
-  async listElements() {
-    const tab = await requireSnapshotTab();
-    return await refreshedElements(tab);
-  },
-
-  async highlight({ ref }) {
-    const tab = await requireSnapshotTab();
-    const res = await injectFunc(tab.id, highlightElement, {
-      ref, session: state.page.session, durationMs: 3000,
-    });
-    if (!res) throw new Error(t('sys.highlightFailed'));
-    return res;
-  },
-
-  async captureScreenshot() {
-    const tab = await requireSnapshotTab();
-    // bbox 必须在截图前一刻重测，否则页面滚动/布局变化会让编号框画偏
-    const snap = await refreshedElements(tab);
-    // captureVisibleTab 配额约 2 次/秒，间隔不足时补足等待
-    const wait = 600 - (Date.now() - lastCaptureAt);
-    if (wait > 0) await sleep(wait);
-    let raw;
-    try {
-      raw = await chrome.tabs.captureVisibleTab(tab.windowId, { format: 'png' });
-    } catch (err) {
-      throw new Error(t('sys.shotFailed', { message: (err && err.message) || t('sys.shotDenied') }));
-    }
-    lastCaptureAt = Date.now();
-    const marks = snap.elements
-      .filter((e) => e.inViewport)
-      .map(({ ref, bbox }) => ({ ref, bbox }));
-    const { dataUrl, markCount } = await annotateScreenshot(raw, marks, snap.viewport);
-    return { dataUrl, markCount, viewport: snap.viewport };
-  },
-
-  // 模型主动等页面加载：与动作后的同步走同一条路（等文档 → 等内容稳定 → 判定跳转 →
-  // 增量刷新或全量重建），只是稳定判定的上限换成模型要的秒数。
-  async waitForPage({ seconds }) {
-    const tab = await requireSnapshotTab();
-    // 恢复历史会话后 page 已归零（tabId 为 null），先认领当前标签页，
-    // 否则下面按 state.page.tabId 取标签页会落空、被当成跳到了受限页
-    if (state.page.tabId === null) state.page.tabId = tab.id;
-    const started = Date.now();
-    const change = await syncAfterAction({
-      mayNavigate: true,
-      budget: { quietMs: SETTLE.action.quietMs, maxMs: seconds * 1000 },
-    });
-    return { ...change, waitedMs: Date.now() - started };
-  },
-
-  /* ---------- 代码执行 ---------- */
-
-  // 不碰页面，因此不走标签页守卫：带 tables 时取表经 act 走一遍守卫，由 core 先取好再交过来
+  // 不碰页面，因此不走标签页守卫：网页表格由 core 先经 extractTable 取好、逐格脱敏再交过来
   async runCode({ code, tables, fileTables, timeoutMs, signal }) {
     const res = await sandbox.run({ code, tables, fileTables, timeoutMs, signal, strings: injectedStrings() });
     if (res.crashed) throw new Error(t('sys.sandboxCrashed'));
     if (res.error) throw new Error(t('sys.sandboxFailed'));
     return res;
-  },
-
-  /* ---------- 页内动作（经执行驱动，见 drivers/index.js） ---------- */
-
-  // 高风险动作的只读预检（判定与确认在 core/action-guard.js，经 core/tools.js 调用）：
-  // 与 act 同一套守卫；只读，两条通道都一样，走合成事件通道的注入
-  async inspect(payload) {
-    const tab = await requireSnapshotTab();
-    requireActionsOn();
-    if (!state.page.session) throw new Error(t('sys.noRefMapping'));
-    const res = await drivers.synthetic.act(tab.id, {
-      ...payload, action: 'inspect', of: payload.action, session: state.page.session,
-    });
-    if (!res) throw new Error(t('sys.actFailed'));
-    return res;
-  },
-
-  // 纯读取的动作不需要同步页面变化；点击与按键可能触发跳转，需等加载完成
-  async act(payload) {
-    const READ_ONLY = { extract_table: 1, get_html: 1 };
-    const MAY_NAVIGATE = { click: 1, key: 1 };
-    const tab = await requireSnapshotTab();
-    if (!READ_ONLY[payload.action]) requireActionsOn();
-    // 没有 session 就没有有效的 ref 映射，也就没人担保「操作的是不是那一页」：
-    // 恢复历史会话后直接「重新生成」时 state.page 已归零（tabId 也是 null，守卫形同虚设），
-    // 模型重放的旧编号会落在当前页面某个陌生元素上。按 ref 的动作由 core 的 session
-    // 校验拦下，不带 ref 的 scroll/press_key 只能在这里拦——让模型先 list_elements，
-    // 那一步会重建映射并认领当前标签页。只读的提取类动作不受影响。
-    if (!state.page.session && !READ_ONLY[payload.action]) {
-      throw new Error(t('sys.noRefMapping'));
-    }
-    const opened = watchOpenedTabs(tab.id);
-    try {
-      const result = await driver().act(tab.id, {
-        ...payload, session: state.page.session, i18n: injectedStrings(),
-      });
-      if (!result) throw new Error(t('sys.actFailed'));
-      if (READ_ONLY[payload.action] || !result.ok) return { result, change: null };
-      const change = await syncAfterAction({
-        mayNavigate: Boolean(MAY_NAVIGATE[payload.action]), opened: opened.ids, ref: payload.ref,
-      });
-      return { result, change };
-    } finally {
-      opened.stop();
-      for (const id of opened.ids) agentTabs.add(id);
-    }
-  },
-
-  /* ---------- 浏览器级动作（chrome.tabs） ---------- */
-
-  // url 已由 core/tools.js 校验为 http/https
-  async navigate({ url }) {
-    requireActionsOn();
-    const tab = await requireSnapshotTab();
-    await chrome.tabs.update(tab.id, { url });
-    return await afterNavigation(tab.id);
-  },
-
-  async goBack() {
-    requireActionsOn();
-    const tab = await requireSnapshotTab();
-    try {
-      await chrome.tabs.goBack(tab.id);
-    } catch {
-      throw new Error(t('sys.noHistory'));
-    }
-    return await afterNavigation(tab.id);
-  },
-
-  async refresh() {
-    requireActionsOn();
-    const tab = await requireSnapshotTab();
-    await chrome.tabs.reload(tab.id);
-    return await afterNavigation(tab.id);
-  },
-
-  // 新开与切换标签页本身就是在转移工作页，不走 requireSnapshotTab 守卫；
-  // 它们把目标页设为激活页并更新 state.page.tabId，维持「激活页 === 工作页」不变式
-  async openTab({ url }) {
-    requireActionsOn();
-    const tab = await chrome.tabs.create({ url, active: true });
-    agentTabs.add(tab.id);
-    return await afterNavigation(tab.id);
-  },
-
-  async switchTab({ tabId }) {
-    requireActionsOn();
-    if (!Number.isInteger(tabId)) throw new Error(t('sys.badTabId'));
-    let tab;
-    try {
-      tab = await chrome.tabs.update(tabId, { active: true });
-    } catch {
-      throw new Error(t('sys.tabGone', { id: tabId }));
-    }
-    return await afterNavigation(tab.id);
-  },
-
-  async closeTab({ tabId }) {
-    requireActionsOn();
-    const target = tabId == null ? state.page.tabId : tabId;
-    if (target == null) throw new Error(t('sys.noWorkTab'));
-    const closingWorkTab = target === state.page.tabId;
-    try {
-      await chrome.tabs.remove(target);
-    } catch {
-      throw new Error(t('sys.tabClosed', { id: target }));
-    }
-    const tabs = await chrome.tabs.query({ currentWindow: true });
-    let change = null;
-    // 关掉的是工作页：收养一个新的工作页，否则后续动作全都无处落脚
-    if (closingWorkTab && tabs.length) {
-      const next = tabs.find((tab) => tab.active) || tabs[0];
-      await chrome.tabs.update(next.id, { active: true });
-      change = await afterNavigation(next.id);
-    }
-    return { remaining: tabs.length, change };
-  },
-
-  // 关闭前的确认用：标签页叫什么、是不是 AI 打开的。tabId 为 null 指工作页；标签页不存在时返回 null，
-  // 由随后的 closeTab 报出原因
-  async tabInfo({ tabId }) {
-    const id = tabId == null ? state.page.tabId : tabId;
-    if (id == null) return null;
-    let tab;
-    try { tab = await chrome.tabs.get(id); } catch { return null; }
-    return { id, title: cleanTitle(tab.title || ''), url: tab.url || '', opened: agentTabs.has(id) };
-  },
-
-  async listTabs() {
-    const tabs = await chrome.tabs.query({ currentWindow: true });
-    return tabs.map((tab) => ({
-      id: tab.id,
-      title: tab.title || '',
-      // 受限页（chrome:// 等）没有 host 权限，读不到网址
-      url: tab.url || t('sys.restrictedUrl'),
-      active: Boolean(tab.active),
-      isWork: tab.id === state.page.tabId,
-    }));
   },
 };
 
@@ -869,17 +406,26 @@ function appendUserMessage(text, images = [], files = []) {
   els.chat.appendChild(wrap);
 }
 
-function appendAssistantMessage() {
+function appendAssistantRoot() {
   const root = document.createElement('div');
   root.className = 'msg msg-ai';
-  const content = document.createElement('div');
-  content.className = 'ai-content';
+  els.chat.appendChild(root);
+  return root;
+}
+
+function createSegment(text = '') {
+  const seg = document.createElement('div');
+  seg.className = 'ai-content';
+  if (text) seg.innerHTML = renderMarkdown(text);
+  return seg;
+}
+
+function appendLiveSegment(root = appendAssistantRoot()) {
+  const content = createSegment();
   const thinking = document.createElement('div');
   thinking.className = 'thinking';
   thinking.innerHTML = '<i></i><i></i><i></i>';
-  root.appendChild(content);
-  root.appendChild(thinking);
-  els.chat.appendChild(root);
+  root.append(content, thinking);
   return { root, content, thinking };
 }
 
@@ -1022,10 +568,13 @@ function appendToolActivity(root, text, isAction, name) {
   return div;
 }
 
-function settleToolActivity(div, text, ok) {
+function settleToolActivity(div, { name, text, ok, args, content, image }) {
   div.classList.remove('running');
   if (!ok) div.classList.add('failed');
   div.querySelector('.tool-text').textContent = text;
+  // 定稿会重写文字节点，详情和实时截图都在定稿之后挂上。
+  if (image) attachShotThumbnail(div, image);
+  if (name === 'run_javascript') attachCodeDetail(div, args, content);
 }
 
 // 代码运行的详情：活动行文字下方一个可展开的「代码与结果」，用户随时看得到模型实际跑了什么、
@@ -1131,7 +680,7 @@ function traceBody(root) {
 
 // 回合收尾：摘要行写「已执行 N 步」（含页面操作数与失败数），有结论才折叠——
 // 中止或报错时若没有最终回答，过程就是全部内容，保持展开。
-function settleTrace(root) {
+function settleTrace(root, hasAnswer) {
   const trace = root.querySelector(':scope > .tool-trace');
   if (!trace) return;
   const actions = trace.querySelectorAll('.tool-activity.action').length;
@@ -1143,8 +692,7 @@ function settleTrace(root) {
   });
   head.classList.toggle('action', actions > 0); // 含页面操作的摘要沿用动作行的字重，折叠后仍一眼可见
   trace.classList.add('done');
-  const concluded = [...root.querySelectorAll(':scope > .ai-content')].some((s) => s.textContent.trim());
-  trace.classList.toggle('collapsed', concluded);
+  trace.classList.toggle('collapsed', hasAnswer);
 }
 
 // 引用块出处校验：命中给定页面文本的引用卡片加「来自当前页面」徽标。
@@ -1170,8 +718,7 @@ function applyQuoteBadges(target, pageText) {
 async function locateQuote(quoteText) {
   let res = null;
   try {
-    const tab = await requireSnapshotTab();
-    res = await injectFunc(tab.id, highlightText, { text: quoteText });
+    res = await tabs.locateQuote(quoteText);
   } catch { /* 标签页对不上，按找不到处理 */ }
   if (!res || !res.ok) showToast(t('ui.quoteNotFound'));
 }
@@ -1203,18 +750,23 @@ function appendMessageActions(root, contentText, withRegen) {
   root.appendChild(actions);
 }
 
-// 流结束后的收尾：引用块出处校验 + 操作行。
-// 徽标必须在流结束后一次性插入——流式过程中每帧全量重渲会把它抹掉。
-// contentEl 为最终回答所在的正文段（工具轮次会产生多段，只校验最后一段）。
-function finalizeAssistant(el, msgObj, contentEl, messages) {
-  const target = contentEl || el.content;
-  if (msgObj.content && state.page.status === 'ok') {
-    // 校验对象是「页面文本 + 本会话读到的同一页正文」：只比对截断后的 12000 字的话，
-    // 模型引用截断之外的真原文反而拿不到徽标（messages 用回合捕获的那份，不变式 4）
-    applyQuoteBadges(target, buildQuoteCorpus(state.page.maskedText, state.page.url, messages || state.messages));
+// 实时与回放共用收尾。只看最终正文决定是否折叠，提示文字和中途说明都不算结论。
+// 在工具阶段停止时没有最终消息，实时路径带 aborted，历史中只有过程时间轴。
+function finalizeAssistant(root, seg, message, { messages, pageText, url, isLast, aborted = false }) {
+  const content = message?.content?.trim() ? message.content : '';
+  if (message?._truncated) appendNote(root, t('ui.noteTruncated'));
+  if (message?._error) {
+    showErrorIn(root, message._error);
+  } else if (message && !content && !aborted && !message._aborted) {
+    const note = document.createElement('p');
+    note.className = 'md-note';
+    note.textContent = t('ui.emptyReply');
+    seg.replaceChildren(note);
   }
-  settleTrace(el.root);
-  appendMessageActions(el.root, msgObj.content, true);
+  // 徽标在流结束后一次性插入，避免被流式重渲抹掉。校验范围含按位置读到的同页正文。
+  if (content && url) applyQuoteBadges(seg, buildQuoteCorpus(pageText, url, messages));
+  settleTrace(root, Boolean(content));
+  appendMessageActions(root, content, isLast);
 }
 
 /* ========== 发送与流式 ========== */
@@ -1224,6 +776,7 @@ function updateComposer() {
   els.btnSend.textContent = t(busy ? 'ui.stop' : 'ui.send');
   els.btnSend.classList.toggle('stop', busy);
   els.ctxMeterBtn.disabled = busy;
+  updateExportButton();
 }
 
 // 一个问答回合：流式产文 → 模型请求工具 → 执行并回填 → 再次请求。
@@ -1254,16 +807,6 @@ async function runAgentLoop(el) {
     rafId = 0;
     seg.innerHTML = renderMarkdown(pending);
     maybeScroll();
-  };
-
-  const newSegment = () => {
-    seg = document.createElement('div');
-    seg.className = 'ai-content';
-    el.root.appendChild(seg);
-    thinking = document.createElement('div');
-    thinking.className = 'thinking';
-    thinking.innerHTML = '<i></i><i></i><i></i>';
-    el.root.appendChild(thinking);
   };
 
   // 本回合的 provider：确认块挂在正在执行的那一行下面
@@ -1327,29 +870,19 @@ async function runAgentLoop(el) {
           maybeScroll();
           break;
         case 'tool-done':
-          settleToolActivity(row, ev.text, ev.ok);
-          if (ev.image) attachShotThumbnail(row, ev.image); // 定稿会重写文字节点，缩略图要在它之后挂
-          if (ev.name === 'run_javascript') attachCodeDetail(row, ev.args, ev.content);
+          settleToolActivity(row, ev);
           maybeScroll();
           break;
         case 'next-round':
           reasoning = null;
-          newSegment();
+          ({ content: seg, thinking } = appendLiveSegment(el.root));
           maybeScroll();
           break;
         case 'final':
           console.info('[回合统计]', ev.stats); // 工具轮数、失败原因与点击无效的分布，前后对比用
-          if (ev.message._truncated) appendNote(el.root, t('ui.noteTruncated'));
-          if (ev.message._error) {
-            showErrorIn(el.root, ev.message._error);
-          } else if (!ev.message.content && !ev.aborted) {
-            seg.textContent = '';
-            const note = document.createElement('p');
-            note.className = 'md-note';
-            note.textContent = t('ui.emptyReply');
-            seg.appendChild(note);
-          }
-          finalizeAssistant(el, ev.message, seg, messages);
+          finalizeAssistant(el.root, seg, ev.message, {
+            messages, pageText: state.page.maskedText, url: state.page.url, isLast: true, aborted: ev.aborted,
+          });
           break;
       }
     }
@@ -1363,7 +896,7 @@ async function runAgentLoop(el) {
   } finally {
     // 回合结束：调试通道断开附加，浏览器顶部的「正在调试」横幅随之消失；
     // 出错也要走到这里，否则发送按钮一直停在进行中、横幅一直挂着
-    if (drivers.cdp) await drivers.cdp.release();
+    await tabs.release();
     state.abortController = null;
     state.ui.phase = 'idle';
     updateComposer();
@@ -1401,20 +934,15 @@ function attachShotThumbnail(row, src) {
 
 // 每条消息发送前重新快照当前页面，
 // 再与 state.sentPage 比对决定本条消息携带什么（四种携带方式见 core/page-sync.js）。
-// 快照失败的 unreadable 在这里给出：此前读过页面时 changed 为 true，交代一句免得模型拿旧页当现状。
 async function syncPageForSend() {
   updateContextChip('reading');
-  const snap = await snapshotCurrentTab();
-  if (!snap) {
-    const hadPage = state.page.status === 'ok';
-    state.page = { ...initialPage(), status: 'unreadable' };
-    updateContextChip();
-    return { kind: 'unreadable', changed: hadPage };
-  }
-  applySnapshot(snap, snap.tabId);
+  const snap = await tabs.snapshotCurrentTab();
+  state.page = snap
+    ? pageFromSnapshot(snap, { tabId: snap.tabId, mask: state.config.maskEnabled })
+    : { ...initialPage(), status: 'unreadable' };
   updateContextChip();
   // 读取时页面内容仍在变动：随判定结果一起带出去，凡是携带了页面内容的消息都交代一句
-  return decidePageSync(state.sentPage, state.page, Boolean(snap.loading));
+  return decidePageSync(state.sentPage, state.page, Boolean(snap?.loading));
 }
 
 async function handleSend() {
@@ -1519,7 +1047,7 @@ async function handleSend() {
     appendFlowNote(note);
   }
 
-  const el = appendAssistantMessage();
+  const el = appendLiveSegment();
   maybeScroll();
 
   await runAgentLoop(el);
@@ -1588,8 +1116,6 @@ async function runCompact(instruction = '') {
   // 不这么做的话「页面没变就什么都不带」会让模型手里只剩摘要，数字与引用会漂。
   state.sentPage = initialSentPage();
   note.textContent = t('ui.noteCompacted');
-  // 压缩后重新起算：旧提醒作废，再涨上来还会提醒
-  resetContextMeter();
   checkContextUsage();
   maybeScroll();
   await persistSession();
@@ -1615,7 +1141,7 @@ async function handleRegenerate() {
   updateComposer();
   state.ui.autoScroll = true;
 
-  const el = appendAssistantMessage();
+  const el = appendLiveSegment();
   maybeScroll();
 
   await runAgentLoop(el);
@@ -1627,31 +1153,14 @@ function handleStop() {
 
 function handleNewChat() {
   handleStop();
-  state.messages = [];
-  state.page = initialPage();
-  state.sentPage = initialSentPage();
-  state.compact = null;  // 压缩边界与摘要同为会话属性，随会话清空
-  state.skillId = null; // 技能是会话属性，随会话清空
-  state.files = {};     // 已发出的会话附件随会话清空（输入区未发出的草稿保留）
-  // 会话身份清空：旧会话已在每个回合收尾时落库（进行中的回合收尾时落进它自己的记录），
-  // 这里只是让下一段另起一条记录
-  state.sessionId = null;
-  state.sessionCreatedAt = 0;
-  resetContextMeter();
-  state.suggest.items = [];
-  state.suggest.dismissed.clear(); // 「本会话不再建议」的记忆也随会话清空
-  els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone').forEach((m) => m.remove());
-  els.welcome.hidden = false;
-  updateContextChip();
-  renderSkillChip();
-  renderPlusMenu();
-  evaluateSkillSuggestion(); // 对当前页重新评估建议
+  replaceConversation();
 }
 
 /* ========== 设置抽屉 ========== */
 function openSettings() {
   setCtxExpanded(false); // 抽屉与各浮层不并存
   setHistoryOpen(false);
+  setExportOpen(false);
   fillConfigForm();
   showSettingsResult('');
   els.settings.classList.add('open');
@@ -1764,14 +1273,8 @@ async function handleImportSettings(file) {
 }
 
 /* ========== 上下文用量（快满时提醒压缩） ========== */
-// 回合收尾测一次「下一次请求会发出去的那条链」，升档才提醒（同一档只提醒一次），
-// 压缩成功、新对话、恢复历史后重新起算。估算与校准的口径见 core/context-meter.js。
+// 回合收尾、压缩成功或切换会话时，按下一次请求的形态更新用量。估算与校准见 core/context-meter.js。
 // 下一条消息若换了页还会再带一份页面全文，这里测不到——从 70% 起提醒正是给它留的余量。
-
-function resetContextMeter() {
-  state.ctx.usage = null;
-  renderContextMeter();
-}
 
 // 按下一次普通请求的形态估算（与回合里的请求同一份判定，见 core/agent.js）
 function measureContext() {
@@ -1928,29 +1431,33 @@ async function loadSession(id) {
     renderHistoryList(); // 记录缺失（版本不符/被淘汰）：刷新列表让空悬项消失
     return;
   }
+  replaceConversation(record);
+  setHistoryOpen(false);
+  els.chat.scrollTop = els.chat.scrollHeight;
+}
+
+// 新对话和恢复历史统一替换会话数据。消息数组标识回合归属，草稿与接口校准跨会话保留。
+function replaceConversation(record = {}) {
   state.messages = record.messages || [];
   state.sentPage = record.sentPage || initialSentPage();
-  state.compact = record.compact || null; // 旧记录没有这一项，按未压缩处理
-  state.files = record.files || {};      // 会话附件提取数据随记录恢复，旧记录没有则为空
-  state.page = initialPage(); // 页面胶囊归零：下一条消息照常重读并与 sentPage 比对
-  state.sessionId = record.id;
-  state.sessionCreatedAt = record.createdAt;
+  state.compact = record.compact || null;
+  state.files = record.files || {};
+  state.page = initialPage(); // 工作页与 ref 映射只能从新的快照取得
+  state.sessionId = record.id || null;
+  state.sessionCreatedAt = record.createdAt || 0;
   state.skillId = record.skillId || null;
   state.suggest.items = [];
   state.suggest.dismissed.clear();
 
   els.chat.querySelectorAll('.msg, .flow-note, .msg-error.standalone').forEach((m) => m.remove());
   els.welcome.hidden = state.messages.length > 0;
-  replayConversation(state.messages, state.compact);
-  // 恢复的会话可能已经很长：当场测一次，快满就立刻提醒
-  resetContextMeter();
+  if (state.messages.length) replayConversation(state.messages, state.compact);
   checkContextUsage();
   updateContextChip();
+  updateExportButton();
   renderSkillChip();
   renderPlusMenu();
   evaluateSkillSuggestion();
-  setHistoryOpen(false);
-  els.chat.scrollTop = els.chat.scrollHeight;
 }
 
 // 删除一段历史会话；删除的是当前会话时，消息流一并清空（它就是那段会话）
@@ -1986,25 +1493,20 @@ async function clearHistory() {
 function replayConversation(messages, compact) {
   let root = null;     // 当前 AI 回合的根节点
   let lastSeg = null;  // 回合内最后一个正文段（引用校验的对象）
-  let lastText = '';   // 回合内最后一段正文（复制按钮用）
+  let finalMessage = null; // 在工具阶段中止时只有过程
   // tool_call_id → 调用（工具名与参数）：活动行图标按工具名取，_ui 里不存图标，旧记录同样能画出来；
   // 代码运行的详情也从这里取回代码
   const toolCalls = new Map();
 
   const closeTurn = (isLast) => {
     if (!root) return;
-    if (!root.childElementCount) {
-      const note = document.createElement('p');
-      note.className = 'md-note';
-      note.textContent = t('ui.emptyReply');
-      root.appendChild(note);
-    }
-    if (lastSeg && lastText) applyQuoteBadges(lastSeg, buildQuoteCorpus(state.sentPage.text, state.sentPage.url, messages));
-    settleTrace(root);
-    appendMessageActions(root, lastText, isLast);
+    finalizeAssistant(root, lastSeg, finalMessage, {
+      messages, pageText: state.sentPage.text, url: state.sentPage.url, isLast,
+    });
     root = null;
     lastSeg = null;
-    lastText = '';
+    finalMessage = null;
+    toolCalls.clear();
   };
 
   const compactAt = compact && compact.summary ? compact.boundary : -1;
@@ -2021,41 +1523,30 @@ function replayConversation(messages, compact) {
     }
     if (m.role === 'user') return; // 工具上限提示、截图占位等内部消息不上屏
     if (m.role === 'assistant') {
-      if (!root) {
-        root = document.createElement('div');
-        root.className = 'msg msg-ai';
-        els.chat.appendChild(root);
-      }
+      if (!root) root = appendAssistantRoot();
       const thought = m.reasoning_content || m._reasoning;
       const reasoning = thought ? createReasoning(thought, false) : null;
-      const seg = document.createElement('div');
-      seg.className = 'ai-content';
-      if (m.content) seg.innerHTML = renderMarkdown(m.content);
+      const seg = createSegment(m.content);
       if (m.tool_calls && m.tool_calls.length) {
         // 带工具调用的正文是中途说明，与随后的活动行一起进过程时间轴（与实时回合同一结构）
         moveSegmentToTrace(root, seg, reasoning);
         for (const c of m.tool_calls) toolCalls.set(c.id, c.function || {});
       } else {
         if (reasoning) root.appendChild(reasoning);
-        if (m.content) {
-          root.appendChild(seg);
-          lastSeg = seg;
-          lastText = m.content;
-        }
+        root.appendChild(seg);
+        lastSeg = seg;
+        finalMessage = m;
       }
-      if (m._truncated) appendNote(root, t('ui.noteTruncated'));
-      if (m._error) showErrorIn(root, m._error);
       return;
     }
     if (m.role === 'tool' && root && m._ui) {
       const fn = toolCalls.get(m.tool_call_id) || {};
       const row = appendToolActivity(traceBody(root), '', m._ui.action, fn.name);
-      settleToolActivity(row, m._ui.text, m._ui.ok);
+      let args = null;
       if (fn.name === 'run_javascript') {
-        let args = null;
         try { args = JSON.parse(fn.arguments || '{}'); } catch { /* 坏 JSON 时只显示结果 */ }
-        attachCodeDetail(row, args, m.content);
       }
+      settleToolActivity(row, { ...m._ui, name: fn.name, args, content: m.content });
     }
   });
   // 压缩点落在数组末尾（压缩后还没发过新消息）：提示行补在最后
@@ -2063,7 +1554,7 @@ function replayConversation(messages, compact) {
   closeTurn(true);
 }
 
-// 历史浮层开合：与页面胶囊浮层同一形态（fixed 覆盖消息流，点外部或 Esc 收起）。
+// 历史浮层开合：与页面胶囊、导出浮层同一形态（fixed 覆盖消息流，点外部或 Esc 收起）。
 // 打开时才渲染列表——索引读存储，没开就不白读一次。
 function setHistoryOpen(open) {
   state.ui.historyOpen = Boolean(open);
@@ -2071,6 +1562,21 @@ function setHistoryOpen(open) {
   els.btnHistory.classList.toggle('open', state.ui.historyOpen);
   els.btnHistory.setAttribute('aria-expanded', String(state.ui.historyOpen));
   if (state.ui.historyOpen) renderHistoryList();
+}
+
+/* ========== 顶部栏导出按钮与浮层 ========== */
+
+function updateExportButton() {
+  const disabled = state.ui.phase !== 'idle' || !hasUserInput(state.messages);
+  els.btnExportChat.disabled = disabled;
+  if (disabled && state.ui.exportOpen) setExportOpen(false);
+}
+
+function setExportOpen(open) {
+  state.ui.exportOpen = Boolean(open) && !els.btnExportChat.disabled;
+  els.exportPop.hidden = !state.ui.exportOpen;
+  els.btnExportChat.classList.toggle('open', state.ui.exportOpen);
+  els.btnExportChat.setAttribute('aria-expanded', String(state.ui.exportOpen));
 }
 
 /* ========== 输入区 ========== */
@@ -2348,6 +1854,37 @@ const COMPOSER_MENU_ITEMS = [
   },
 ];
 
+// 导出当前会话为 Markdown：两档模式（full 完整上下文 / chat 仅对话记录），支持下载 .md 或复制到剪贴板。
+// 不加 UTF-8 BOM：YAML frontmatter 要求文件首字节即为 `---`。
+function handleExportConversation(mode, target) {
+  if (!hasUserInput(state.messages)) {
+    showToast(t('ui.exportEmpty'));
+    return;
+  }
+  const { markdown, filename } = exportConversation(
+    {
+      messages: state.messages,
+      sentPage: state.sentPage,
+      skillId: state.skillId,
+      compact: state.compact,
+      files: state.files,
+    },
+    { mode, mask: Boolean(state.config.maskEnabled) },
+  );
+  if (!markdown) {
+    showToast(t('ui.exportEmpty'));
+    return;
+  }
+  if (target === 'copy') {
+    navigator.clipboard.writeText(markdown)
+      .then(() => showToast(t('ui.exportCopied')))
+      .catch(() => showToast(t('ui.exportCopyFail')));
+    return;
+  }
+  downloadFile(filename, new Blob([markdown], { type: 'text/markdown;charset=utf-8' }));
+  showToast(t('ui.exportDownloaded', { name: filename }));
+}
+
 // 「页面操作」快捷开关：与设置抽屉里的 cfg-actions 共用同一个 config 字段，天然同步。
 // 开启是一次有实际后果的授权，先把风险说清楚再放行；关闭则不设阻拦。
 async function togglePageActions() {
@@ -2424,7 +1961,7 @@ function renderSkillMenu() {
       btn.appendChild(hint);
     }
     btn.addEventListener('click', (e) => {
-      e.stopPropagation(); // 同上：「返回」会重渲菜单，冒泡会被误判为外点而关闭
+      e.stopPropagation(); // 「返回」会重渲菜单，冒泡会被误判为外点而关闭
       onClick();
     });
     els.plusMenu.appendChild(btn);
@@ -2494,9 +2031,10 @@ function bindEvents() {
   // 点击菜单区域以外任意位置关闭菜单（按钮自身的点击由上面的开关处理）
   document.addEventListener('click', (e) => {
     if (state.ui.plusMenuOpen && !e.target.closest('.composer-tools')) setPlusMenuOpen(false);
-    // 浮层之外任意点击都收起（胶囊/历史钮自身的点击已 stopPropagation）
+    // 浮层之外任意点击都收起（胶囊/历史/导出钮自身的点击已 stopPropagation）
     if (state.ui.ctxExpanded && !e.target.closest('.ctx-detail')) setCtxExpanded(false);
     if (state.ui.historyOpen && !e.target.closest('.history-pop')) setHistoryOpen(false);
+    if (state.ui.exportOpen && !e.target.closest('.export-pop')) setExportOpen(false);
   });
   els.imageViewer.addEventListener('click', () => setImageViewer(''));
   document.addEventListener('keydown', (e) => {
@@ -2505,6 +2043,7 @@ function bindEvents() {
     if (state.ui.plusMenuOpen) setPlusMenuOpen(false);
     if (state.ui.ctxExpanded) setCtxExpanded(false);
     if (state.ui.historyOpen) setHistoryOpen(false);
+    if (state.ui.exportOpen) setExportOpen(false);
   });
 
   els.input.addEventListener('input', autoSizeInput);
@@ -2570,8 +2109,23 @@ function bindEvents() {
   // 页面胶囊：点开/收起「本次读取了什么」浮层
   els.btnContext.addEventListener('click', (e) => {
     e.stopPropagation();
-    setHistoryOpen(false); // 与历史浮层不并存
+    setHistoryOpen(false); // 与其他顶栏浮层不并存
+    setExportOpen(false);
     setCtxExpanded(!state.ui.ctxExpanded);
+  });
+
+  // 顶部导出钮：点开/收起导出浮层（两档各自支持下载 .md 与复制剪贴板）
+  els.btnExportChat.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setCtxExpanded(false);
+    setHistoryOpen(false);
+    setExportOpen(!state.ui.exportOpen);
+  });
+  els.exportPop.addEventListener('click', (e) => {
+    const btn = e.target.closest('[data-export-mode]');
+    if (!btn) return;
+    setExportOpen(false);
+    handleExportConversation(btn.dataset.exportMode, btn.dataset.exportTarget);
   });
 
   els.btnSettings.addEventListener('click', openSettings);
@@ -2582,7 +2136,8 @@ function bindEvents() {
   // 历史会话浮层：点按钮开合（stopPropagation 让下面的外点关闭监听不误判）
   els.btnHistory.addEventListener('click', (e) => {
     e.stopPropagation();
-    setCtxExpanded(false); // 与页面胶囊浮层不并存
+    setCtxExpanded(false); // 与其他顶栏浮层不并存
+    setExportOpen(false);
     setHistoryOpen(!state.ui.historyOpen);
   });
   els.btnClearHistory.addEventListener('click', clearHistory);

@@ -30,14 +30,14 @@ test('第 28 条：未注册的调用显示「未执行」，而不是套用该�
 });
 
 test('第 14 条：执行前确认没通过时写明「未执行」与原因，批量写第几步', () => {
-  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { ref: 9, reason: 'denied' }), '点击 [9]：你已拒绝，未执行');
-  assert.equal(describeToolActivity('press_key', { key: 'Enter' }, 'fail', { key: 'Enter', reason: 'changed' }), '按 Enter：等待确认期间页面变了，未执行');
-  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { ref: 9, reason: 'touched' }), '点击 [9]：等待确认期间你操作过页面，未执行');
-  assert.equal(describeToolActivity('batch_actions', { steps: [{}, {}, {}] }, 'fail', { total: 3, done: 1, reason: 'aborted' }), '第 2 步：已停止，未执行');
+  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { guarded: true, ref: 9, reason: 'denied' }), '点击 [9]：你已拒绝，未执行');
+  assert.equal(describeToolActivity('press_key', { key: 'Enter' }, 'fail', { guarded: true, key: 'Enter', reason: 'changed' }), '按 Enter：等待确认期间页面变了，未执行');
+  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { guarded: true, ref: 9, reason: 'touched' }), '点击 [9]：等待确认期间你操作过页面，未执行');
+  assert.equal(describeToolActivity('batch_actions', { steps: [{}, {}, {}] }, 'fail', { guarded: true, total: 3, done: 1, reason: 'aborted' }), '第 2 步：已停止，未执行');
   // run_javascript 的中止有自己的文案
   assert.equal(describeToolActivity('run_javascript', { code: '1' }, 'fail', { reason: 'aborted' }), t('act.code.aborted'));
   setLocale('en');
-  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { ref: 9, reason: 'unconfirmed' }), 'Click [9]: could not ask for your approval — not performed');
+  assert.equal(describeToolActivity('click_element', { ref: 9 }, 'fail', { guarded: true, ref: 9, reason: 'unconfirmed' }), 'Click [9]: could not ask for your approval — not performed');
 });
 
 test('done 阶段以 meta.data 为准', () => {
@@ -110,11 +110,11 @@ test('第 39 条：代码运行的活动行按输出行数、超时、异常、�
 });
 
 test('第 49 条：输入、选择、跳转、新开与关闭标签页的确认没通过时，同样写明「未执行」', () => {
-  assert.equal(describeToolActivity('select_option', { ref: 4, option: '驳回' }, 'fail', { reason: 'denied' }), t('act.guard.denied', { what: t('act.what.select', { ref: 4 }) }));
-  assert.equal(describeToolActivity('input_text', { ref: 2, text: 'x' }, 'fail', { reason: 'changed' }), t('act.guard.changed', { what: t('act.what.input', { ref: 2 }) }));
-  assert.equal(describeToolActivity('navigate', { url: 'https://evil.test/' }, 'fail', { url: 'https://evil.test/', reason: 'denied' }), t('act.guard.denied', { what: t('act.what.navigate', { url: 'https://evil.test/' }) }));
-  assert.equal(describeToolActivity('open_tab', { url: 'https://evil.test/' }, 'fail', { reason: 'unconfirmed' }), t('act.guard.unconfirmed', { what: t('act.what.openTab', { url: 'https://evil.test/' }) }));
-  assert.equal(describeToolActivity('close_tab', { tab_id: 3 }, 'fail', { tabId: 3, reason: 'aborted' }), t('act.guard.aborted', { what: t('act.what.closeTab') }));
+  assert.equal(describeToolActivity('select_option', { ref: 4, option: '驳回' }, 'fail', { guarded: true, reason: 'denied' }), t('act.guard.denied', { what: t('act.what.select', { ref: 4 }) }));
+  assert.equal(describeToolActivity('input_text', { ref: 2, text: 'x' }, 'fail', { guarded: true, reason: 'changed' }), t('act.guard.changed', { what: t('act.what.input', { ref: 2 }) }));
+  assert.equal(describeToolActivity('navigate', { url: 'https://evil.test/' }, 'fail', { guarded: true, url: 'https://evil.test/', reason: 'denied' }), t('act.guard.denied', { what: t('act.what.navigate', { url: 'https://evil.test/' }) }));
+  assert.equal(describeToolActivity('open_tab', { url: 'https://evil.test/' }, 'fail', { guarded: true, reason: 'unconfirmed' }), t('act.guard.unconfirmed', { what: t('act.what.openTab', { url: 'https://evil.test/' }) }));
+  assert.equal(describeToolActivity('close_tab', { tab_id: 3 }, 'fail', { guarded: true, tabId: 3, reason: 'aborted' }), t('act.guard.aborted', { what: t('act.what.closeTab') }));
   // 别的失败照旧用该工具自己的文案
   assert.equal(describeToolActivity('navigate', { url: 'https://a.test/' }, 'fail', {}), t('act.navigate.fail', { url: 'https://a.test/' }));
 });
