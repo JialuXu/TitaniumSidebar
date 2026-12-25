@@ -3,7 +3,13 @@
 <head>
   <meta charset="UTF-8">
   <title>Titanium</title>
-  <link rel="stylesheet" href="sidepanel.css">
+  <link rel="stylesheet" href="styles/tokens.css">
+  <link rel="stylesheet" href="styles/base.css">
+  <link rel="stylesheet" href="styles/components.css">
+  <link rel="stylesheet" href="styles/chat.css">
+  <link rel="stylesheet" href="styles/markdown.css">
+  <link rel="stylesheet" href="styles/composer.css">
+  <link rel="stylesheet" href="styles/panels.css">
 </head>
 <!-- Titanium · Design by Xujl（署名只留在源码里） -->
 <!--
@@ -167,7 +173,7 @@
             <path d="M8 3.2v9.6M3.2 8h9.6"/>
           </svg>
         </button>
-        <div id="plus-menu" class="plus-menu" role="menu" data-i18n-aria="ui.more" aria-label="更多功能"></div>
+        <div id="plus-menu" class="plus-menu" role="menu" data-i18n-aria="ui.more" aria-label="更多功能" inert></div>
       </div>
       <textarea id="input" rows="1" data-i18n-placeholder="ui.inputPlaceholder" placeholder="Enter 发送，Shift+Enter 换行"></textarea>
       <button id="btn-send" class="send-btn" type="button" data-i18n="ui.send">发送</button>
@@ -179,7 +185,7 @@
 
   <!-- 设置抽屉 -->
   <div id="settings-mask" class="settings-mask"></div>
-  <aside id="settings" class="settings" data-i18n-aria="ui.settings" aria-label="设置">
+  <aside id="settings" class="settings" role="dialog" aria-modal="true" data-i18n-aria="ui.settings" aria-label="设置" inert>
     <div class="settings-head">
       <span data-i18n="ui.settings">设置</span>
       <button id="btn-close-settings" class="icon-btn" type="button" data-i18n-title="ui.close" title="关闭">✕</button>

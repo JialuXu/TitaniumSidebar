@@ -4,7 +4,7 @@ import { describe, test, before, after, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { fileURLToPath } from 'node:url';
 import { EXTENSION_DIR } from '../helpers/core.mjs';
-import { loadPlaywright } from '../helpers/browser.mjs';
+import { loadPlaywright, openSidepanel } from '../helpers/browser.mjs';
 import { data, deltaChunk, toolChunk } from '../helpers/fake-llm.mjs';
 import { setLocale, t } from '../../extension/core/i18n.js';
 
@@ -37,13 +37,9 @@ describe('侧边栏收尾和历史恢复（真实扩展）', { skip: !playwright
   beforeEach(async () => {
     if (panel) await panel.close();
     panel = await context.newPage();
-    await panel.goto(panelUrl);
-    await panel.evaluate(async () => {
-      await chrome.storage.local.clear();
-      await chrome.storage.local.set({ config: { baseUrl: 'https://model.example.test', model: 'test', locale: 'zh' } });
+    await openSidepanel(panel, panelUrl, {
+      baseUrl: 'https://model.example.test', model: 'test', locale: 'zh',
     });
-    await panel.reload();
-    await panel.waitForFunction(() => document.querySelector('#app-version').textContent.includes('Titanium'));
     await panel.evaluate(() => {
       window.requests = [];
       window.responses = [];

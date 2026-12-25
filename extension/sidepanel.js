@@ -90,8 +90,8 @@ const state = {
   ui: {
     phase: 'idle', autoScroll: true, ctxExpanded: false,
     plusMenuOpen: false, plusMenuView: 'root',
-    historyOpen: false, // 历史会话浮层是否展开（与页面胶囊/导出浮层互斥）
-    exportOpen: false,  // 导出会话浮层是否展开（与页面胶囊/历史浮层互斥）
+    historyOpen: false, // 历史会话浮层是否展开（与其他浮层互斥）
+    exportOpen: false,  // 导出会话浮层是否展开（与其他浮层互斥）
   },
   abortController: null,
   toolsBroken: false, // 接口不支持 tools（收到过 400/422），本会话降级纯文本；保存配置时重置
@@ -163,6 +163,7 @@ function applyLocale(loc) {
   const resolved = setLocale(loc);
   document.documentElement.lang = HTML_LANG[resolved];
   applyStaticI18n();
+  autoSizeInput(); // 占位符随语言变化（英文窄屏可能折为两行），即时重算输入框高度
   els.cfgLocale.value = resolved;
   updateContextChip();
   updateComposer();
@@ -482,7 +483,7 @@ function appendNote(root, text) {
 }
 
 // 思考过程：模型的推理内容收在一个默认折叠的块里，放在它所属的正文段之前。
-// 页面与模型的文字只经 textContent 写入。live 为 true 时摘要行显示「思考中…」并呼吸
+// 页面与模型的文字只经 textContent 写入。live 为 true 时摘要行显示「思考中…」，末尾圆点闪动
 function createReasoning(text, live) {
   const details = document.createElement('details');
   details.className = 'reasoning';
@@ -1157,19 +1158,43 @@ function handleNewChat() {
 }
 
 /* ========== 设置抽屉 ========== */
-function openSettings() {
-  setCtxExpanded(false); // 抽屉与各浮层不并存
-  setHistoryOpen(false);
-  setExportOpen(false);
+// 只接管初始可交互的面板区域。遮罩保留点击关闭能力，原本 inert 的控件保持原状。
+const settingsBackground = document.querySelectorAll('body > :not(#settings, #settings-mask, script, [inert])');
+let settingsOpener = null;
+
+function openSettings(event) {
+  if (isSettingsOpen()) return;
+  settingsOpener = event?.currentTarget || document.activeElement;
+  closePopovers();
   fillConfigForm();
   showSettingsResult('');
+  for (const section of settingsBackground) section.inert = true;
+  els.settings.inert = false;
   els.settings.classList.add('open');
   els.settingsMask.classList.add('show');
+  els.btnCloseSettings.focus({ preventScroll: true });
 }
 
 function closeSettings() {
+  if (!isSettingsOpen()) return;
   els.settings.classList.remove('open');
   els.settingsMask.classList.remove('show');
+  els.settings.inert = true;
+  for (const section of settingsBackground) section.inert = false;
+  // 首次保存后「去设置」的父容器会隐藏，原入口无法聚焦时退回齿轮。
+  settingsOpener?.focus();
+  if (document.activeElement !== settingsOpener || document.activeElement === document.body) els.btnSettings.focus();
+  settingsOpener = null;
+}
+
+// 在首尾控件间循环，避免 Tab 跳到浏览器工具栏。动态增删接口会改变控件可用状态。
+function cycleSettingsFocus(event) {
+  const controls = els.settings.querySelectorAll('button:enabled, select:enabled, input:enabled:not([hidden])');
+  const first = controls[0];
+  const last = controls[controls.length - 1];
+  if (document.activeElement !== (event.shiftKey ? first : last)) return;
+  event.preventDefault();
+  (event.shiftKey ? last : first).focus();
 }
 
 function isSettingsOpen() {
@@ -1582,7 +1607,10 @@ function setExportOpen(open) {
 /* ========== 输入区 ========== */
 function autoSizeInput() {
   els.input.style.height = 'auto';
-  els.input.style.height = Math.min(els.input.scrollHeight, 160) + 'px';
+  const maxH = parseFloat(getComputedStyle(els.input).maxHeight) || 160;
+  const next = Math.min(els.input.scrollHeight, maxH);
+  els.input.style.height = `${next}px`;
+  els.input.style.overflowY = els.input.scrollHeight > maxH + 1 ? 'auto' : 'hidden';
 }
 
 /* ========== 附图（粘贴 / 拖入 / 「+」菜单选择） ========== */
@@ -1931,7 +1959,7 @@ function renderPlusMenu() {
     if (!btn.disabled) {
       btn.addEventListener('click', (e) => {
         // 菜单内点击不冒泡到 document 的外点关闭监听：keepOpen 项会重渲菜单、
-        // 把被点按钮摘出文档，冒泡后 closest 判定失败会被误当成「点在菜单外」
+        // 把被点按钮摘出文档，冒泡后 contains 判定失败会被误当成「点在菜单外」
         e.stopPropagation();
         if (!item.keepOpen) setPlusMenuOpen(false);
         item.onSelect();
@@ -1939,6 +1967,7 @@ function renderPlusMenu() {
     }
     els.plusMenu.appendChild(btn);
   }
+  syncPlusMenuMaxHeight();
 }
 
 // 技能二级列表（标题由 renderPlusMenu 写好）：返回 + 「不使用技能」 + 预置技能（当前项高亮并带「使用中」胶囊）
@@ -1981,6 +2010,19 @@ function renderSkillMenu() {
       setPlusMenuOpen(false);
     });
   }
+  syncPlusMenuMaxHeight();
+}
+
+function syncPlusMenuMaxHeight() {
+  if (!state.ui.plusMenuOpen) {
+    els.plusMenu.style.maxHeight = '';
+    return;
+  }
+  const btnRect = els.btnPlus.getBoundingClientRect();
+  if (!btnRect.top) return;
+  // 菜单锚定在「+」上方 12px，顶部预留 12px 安全边距，短窗口或多行输入时不越出视口顶边
+  const available = Math.max(96, Math.floor(btnRect.top - 24));
+  els.plusMenu.style.maxHeight = `${available}px`;
 }
 
 function setPlusMenuOpen(open) {
@@ -1992,9 +2034,25 @@ function setPlusMenuOpen(open) {
   }
   // 打开时重渲一次：hint 与置灰状态（如「压缩上下文」是否可用）都按当下取值
   if (open) renderPlusMenu();
+  els.plusMenu.inert = !open;
   els.plusMenu.classList.toggle('open', open);
   els.btnPlus.classList.toggle('open', open);
   els.btnPlus.setAttribute('aria-expanded', String(open));
+  syncPlusMenuMaxHeight();
+}
+
+// 顶栏三个浮层和输入区菜单互斥。各自的开关仍负责同步内容、可见性和 aria-expanded。
+const popovers = [
+  { button: els.btnContext, panel: els.ctxDetail, key: 'ctxExpanded', setOpen: setCtxExpanded },
+  { button: els.btnHistory, panel: els.historyPop, key: 'historyOpen', setOpen: setHistoryOpen },
+  { button: els.btnExportChat, panel: els.exportPop, key: 'exportOpen', setOpen: setExportOpen },
+  { button: els.btnPlus, panel: els.plusMenu, key: 'plusMenuOpen', setOpen: setPlusMenuOpen },
+];
+
+function closePopovers(clickTarget = null) {
+  for (const { panel, key, setOpen } of popovers) {
+    if (state.ui[key] && !panel.contains(clickTarget)) setOpen(false);
+  }
 }
 
 /* ========== 事件绑定 ========== */
@@ -2026,27 +2084,42 @@ function bindEvents() {
     else handleSend();
   });
 
-  els.btnPlus.addEventListener('click', () => setPlusMenuOpen(!state.ui.plusMenuOpen));
-
-  // 点击菜单区域以外任意位置关闭菜单（按钮自身的点击由上面的开关处理）
-  document.addEventListener('click', (e) => {
-    if (state.ui.plusMenuOpen && !e.target.closest('.composer-tools')) setPlusMenuOpen(false);
-    // 浮层之外任意点击都收起（胶囊/历史/导出钮自身的点击已 stopPropagation）
-    if (state.ui.ctxExpanded && !e.target.closest('.ctx-detail')) setCtxExpanded(false);
-    if (state.ui.historyOpen && !e.target.closest('.history-pop')) setHistoryOpen(false);
-    if (state.ui.exportOpen && !e.target.closest('.export-pop')) setExportOpen(false);
-  });
+  for (const { button, key, setOpen } of popovers) {
+    button.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const shouldOpen = !state.ui[key];
+      closePopovers();
+      if (shouldOpen) setOpen(true);
+    });
+  }
+  document.addEventListener('click', (e) => closePopovers(e.target));
   els.imageViewer.addEventListener('click', () => setImageViewer(''));
   document.addEventListener('keydown', (e) => {
+    // 输入法候选态的 Escape 只取消组字，保留尚未保存的设置草稿。
+    if (e.isComposing || e.defaultPrevented) return;
+    if (e.key === 'Tab' && isSettingsOpen()) return cycleSettingsFocus(e);
     if (e.key !== 'Escape') return;
     if (!els.imageViewer.hidden) setImageViewer('');
-    if (state.ui.plusMenuOpen) setPlusMenuOpen(false);
-    if (state.ui.ctxExpanded) setCtxExpanded(false);
-    if (state.ui.historyOpen) setHistoryOpen(false);
-    if (state.ui.exportOpen) setExportOpen(false);
+    if (isSettingsOpen()) closeSettings();
+    closePopovers();
   });
 
   els.input.addEventListener('input', autoSizeInput);
+  // 侧边栏拖拽改宽或附件栏变化引起输入框宽度改变时重算高度；窗口改高时同步钳制高度上限与菜单高度
+  let lastInputWidth = 0;
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver((entries) => {
+      const width = Math.round(entries[0]?.contentRect.width || 0);
+      if (width && width !== lastInputWidth) {
+        lastInputWidth = width;
+        autoSizeInput();
+      }
+    }).observe(els.input);
+  }
+  window.addEventListener('resize', () => {
+    autoSizeInput();
+    syncPlusMenuMaxHeight();
+  });
 
   // 粘贴附件：剪贴板里的非图片文件（如 Finder 复制的文件，即使同时带 text/plain 文件名）走文件附件；
   // 图片只在剪贴板没有 text/plain 时收进附图——从 Excel、Word 复制单元格或段落会顺带一张渲染图，那张图不是用户要的
@@ -2106,21 +2179,7 @@ function bindEvents() {
 
   els.btnNewChat.addEventListener('click', handleNewChat);
 
-  // 页面胶囊：点开/收起「本次读取了什么」浮层
-  els.btnContext.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setHistoryOpen(false); // 与其他顶栏浮层不并存
-    setExportOpen(false);
-    setCtxExpanded(!state.ui.ctxExpanded);
-  });
-
-  // 顶部导出钮：点开/收起导出浮层（两档各自支持下载 .md 与复制剪贴板）
-  els.btnExportChat.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCtxExpanded(false);
-    setHistoryOpen(false);
-    setExportOpen(!state.ui.exportOpen);
-  });
+  // 两档会话导出各自支持下载 .md 与复制剪贴板
   els.exportPop.addEventListener('click', (e) => {
     const btn = e.target.closest('[data-export-mode]');
     if (!btn) return;
@@ -2133,13 +2192,6 @@ function bindEvents() {
   els.btnCloseSettings.addEventListener('click', closeSettings);
   els.settingsMask.addEventListener('click', closeSettings);
 
-  // 历史会话浮层：点按钮开合（stopPropagation 让下面的外点关闭监听不误判）
-  els.btnHistory.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCtxExpanded(false); // 与其他顶栏浮层不并存
-    setExportOpen(false);
-    setHistoryOpen(!state.ui.historyOpen);
-  });
   els.btnClearHistory.addEventListener('click', clearHistory);
   els.btnSave.addEventListener('click', handleSaveConfig);
   els.btnTest.addEventListener('click', handleTestConnection);

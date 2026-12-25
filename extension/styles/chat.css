@@ -1,0 +1,525 @@
+/* styles/chat.css —— 消息流、气泡、过程时间轴、思考过程、执行前确认与回复操作行 */
+
+/* 上下文用量提示：顶部栏下方右对齐脚注（过约 70% 才出现，不占消息气泡位置） */
+.ctx-meter {
+  flex-shrink: 0;
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 2px;
+  height: 20px;
+  margin-top: var(--space-1);
+  /* 「压缩」按钮自带 6px 水平内边距，右侧扣除后与正文右缘对齐 */
+  padding: 0 calc(var(--gap) - 6px) 0 var(--gap);
+  font-size: var(--font-size-caption);
+  color: var(--text-2);
+  cursor: default;
+}
+
+.ctx-meter.high {
+  color: var(--negative);
+}
+
+#ctx-meter-text {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ctx-meter-btn {
+  flex-shrink: 0;
+  height: 18px;
+  padding: 0 6px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: none;
+  font: inherit;
+  font-weight: 500;
+  color: var(--accent-strong);
+  cursor: pointer;
+}
+
+.ctx-meter-btn:hover:not(:disabled) {
+  background: var(--accent-soft);
+}
+
+.ctx-meter-btn:disabled {
+  color: var(--text-2);
+  background: none;
+  cursor: default;
+}
+
+/* ========== 消息滚动区与欢迎态 ========== */
+
+.chat {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: var(--space-3) var(--gap) var(--space-4);
+}
+
+.welcome {
+  margin-top: min(48px, 8vh);
+  padding: 0 var(--space-4);
+  text-align: center;
+  color: var(--text-2);
+}
+
+.welcome-title {
+  margin-bottom: var(--space-2);
+  font-size: var(--font-size-title);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.welcome p {
+  margin: 0;
+  font-size: var(--font-size-body);
+  line-height: 1.7;
+}
+
+/* ========== 用户消息与附件回显 ========== */
+
+.msg-user {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  margin: 10px 0;
+}
+
+.msg-user-images {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: var(--space-1);
+  max-width: 85%;
+  margin-bottom: var(--space-1);
+}
+
+.msg-user-images:last-child {
+  margin-bottom: 0;
+}
+
+.msg-user-image {
+  width: 52px;
+  height: 52px;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: zoom-in;
+}
+
+.msg-user-image:hover {
+  border-color: var(--accent);
+}
+
+.msg-user-files {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 6px;
+  max-width: 90%;
+  margin-bottom: var(--space-1);
+}
+
+.msg-user-files:last-child {
+  margin-bottom: 0;
+}
+
+.msg-file-chip {
+  max-width: min(220px, 100%);
+  padding: var(--space-1) 9px;
+}
+
+.msg-user .bubble {
+  max-width: 85%;
+  padding: 10px 14px;
+  background: var(--accent);
+  color: var(--text-inverse);
+  border-radius: 14px 14px var(--radius-xs) 14px;
+  font-size: var(--font-size-body);
+  line-height: 1.55;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
+/* ========== AI 消息容器与流程提示 ========== */
+
+.msg-ai {
+  margin: var(--space-3) 0 var(--space-4);
+}
+
+.msg-note {
+  margin: var(--space-2) 0;
+}
+
+.md-note {
+  color: var(--text-2);
+}
+
+/* 页面切换、已压缩此前对话等独立过程提示行 */
+.flow-note {
+  margin: 2px 0 10px;
+  font-size: var(--font-size-caption);
+  line-height: 1.6;
+  color: var(--text-2);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+
+/* 流式等待首字的「思考中」指示 */
+.thinking {
+  display: inline-flex;
+  gap: var(--space-1);
+  padding: 6px 0;
+}
+
+.thinking i {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--text-3);
+  animation: thinking-pulse 1.2s ease-in-out infinite;
+}
+
+.thinking i:nth-child(2) {
+  animation-delay: 0.2s;
+}
+
+.thinking i:nth-child(3) {
+  animation-delay: 0.4s;
+}
+
+@keyframes thinking-pulse {
+  0%,
+  60%,
+  100% {
+    opacity: 0.25;
+  }
+  30% {
+    opacity: 1;
+  }
+}
+
+/* ========== 思考过程折叠块 ========== */
+
+.reasoning {
+  margin: 0 0 6px;
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+}
+
+.reasoning > summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.reasoning > summary:hover,
+.reasoning.live > summary {
+  color: var(--accent-strong);
+}
+
+/* 呼吸动画只作用于指示点和工具图标，整段状态文字保持不透明 */
+.reasoning.live > summary::after {
+  content: '';
+  display: inline-block;
+  width: 5px;
+  height: 5px;
+  margin-left: var(--space-1);
+  vertical-align: middle;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.reasoning-body {
+  margin-top: var(--space-1);
+  padding-left: 10px;
+  max-height: 240px;
+  overflow: auto;
+  line-height: 1.6;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text-2);
+  border-left: 2px solid var(--border);
+}
+
+/* ========== 过程时间轴（活动行 + 中途说明段） ========== */
+/* 左栏几何：图标 13px 落在 4–17px、竖线 1px 落在 10px（与图标同心），文字从 30px 起排 */
+
+.tool-trace {
+  margin: 6px 0 10px;
+}
+
+.trace-head {
+  display: none;
+  position: relative;
+  width: 100%;
+  padding: var(--space-1) 0 var(--space-1) 30px;
+  border: none;
+  background: none;
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  text-align: left;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tool-trace.done > .trace-head {
+  display: block;
+}
+
+.trace-head:hover {
+  color: var(--accent-strong);
+}
+
+.trace-head.action {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.trace-head .tool-icon {
+  transform: rotate(90deg);
+  transition: transform var(--duration-fast);
+}
+
+.tool-trace.collapsed > .trace-head .tool-icon {
+  transform: none;
+}
+
+.tool-trace.collapsed > .trace-body {
+  display: none;
+}
+
+.tool-activity {
+  position: relative;
+  padding: var(--space-1) 0 var(--space-1) 30px;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  color: var(--text-2);
+}
+
+.tool-icon {
+  position: absolute;
+  left: 4px;
+  top: 6.5px;
+  width: 13px;
+  height: 13px;
+}
+
+.tool-text {
+  display: block;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+/* 竖线由每步自绘至下一步图标上沿，兼容面板渐变底色 */
+.tool-activity::before,
+.trace-body > .ai-content::before {
+  content: '';
+  position: absolute;
+  left: 10px;
+  top: 21px;
+  bottom: -5px;
+  width: 1px;
+  background: var(--rail);
+}
+
+.tool-activity:has(+ .ai-content)::before {
+  bottom: -10px;
+}
+
+.trace-body > :last-child::before {
+  display: none;
+}
+
+/* 中途说明段：字号字色比最终结论轻一档，节点为小圆点 */
+.trace-body > .ai-content {
+  position: relative;
+  padding: var(--space-1) 0 var(--space-1) 30px;
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+}
+
+.trace-body > .ai-content::before {
+  top: 18px;
+}
+
+.trace-body > .ai-content > :first-child {
+  margin-top: 0;
+}
+
+.trace-body > .ai-content > :last-child {
+  margin-bottom: 0;
+}
+
+.trace-body > .ai-content::after {
+  content: '';
+  position: absolute;
+  left: 8px;
+  top: 11.5px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: var(--rail);
+}
+
+.tool-activity.running {
+  color: var(--accent-strong);
+}
+
+.tool-activity.running > .tool-icon,
+.reasoning.live > summary::after {
+  animation: tool-pulse 1.2s ease-in-out infinite;
+}
+
+.tool-activity.failed {
+  color: var(--negative);
+}
+
+.tool-activity.action {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tool-activity.action.running {
+  color: var(--caution-text);
+}
+
+.tool-activity.action.failed {
+  color: var(--negative);
+}
+
+@keyframes tool-pulse {
+  50% {
+    opacity: 0.55;
+  }
+}
+
+/* ========== 高风险动作执行前确认 ========== */
+
+.tool-activity.waiting > .tool-icon {
+  animation: none;
+}
+
+.guard-ask {
+  margin: 6px 0 var(--space-1);
+  padding: 10px var(--space-3);
+  border: 1px solid var(--caution);
+  border-radius: var(--radius-sm);
+  background: var(--caution-soft);
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
+.guard-head {
+  font-weight: 600;
+  color: var(--caution-text);
+}
+
+.guard-action {
+  margin-top: var(--space-1);
+  font-weight: 500;
+}
+
+.guard-line {
+  margin-top: 2px;
+  color: var(--text-2);
+}
+
+.guard-buttons {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+  margin-top: var(--space-2);
+}
+
+/* ========== 活动行附属：截图缩略图与代码运行详情 ========== */
+
+.tool-thumb {
+  display: block;
+  margin: var(--space-1) 0 var(--space-2);
+  max-height: 120px;
+  max-width: 100%;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  cursor: zoom-in;
+}
+
+.tool-thumb.expanded {
+  max-height: none;
+  cursor: zoom-out;
+}
+
+.tool-detail {
+  margin: 2px 0 6px;
+}
+
+.tool-detail > summary {
+  width: fit-content;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.tool-detail > summary:hover {
+  color: var(--accent-strong);
+}
+
+.tool-detail-label {
+  margin-top: 6px;
+  font-size: var(--font-size-caption);
+  color: var(--text-2);
+}
+
+.tool-detail pre {
+  margin: 2px 0 0;
+  padding: var(--space-2) 10px;
+  max-height: 240px;
+  overflow: auto;
+  font-family: var(--mono);
+  font-size: var(--font-size-caption);
+  line-height: 1.5;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  color: var(--text);
+  background: var(--code-bg);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+/* ========== AI 消息底部操作行 ========== */
+
+.msg-actions {
+  display: flex;
+  gap: 10px;
+  margin-top: 6px;
+  opacity: 0;
+  transition: opacity var(--duration-fast);
+}
+
+/* 悬停或键盘 Tab 聚焦复制/重新生成按钮时均完整显示 */
+.msg-ai:hover .msg-actions,
+.msg-ai:focus-within .msg-actions,
+.msg-actions:focus-within {
+  opacity: 1;
+}
+
+.msg-actions button {
+  border: none;
+  border-radius: var(--radius-xs);
+  background: none;
+  padding: 2px var(--space-1);
+  font-family: inherit;
+  font-size: var(--font-size-caption);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.msg-actions button:hover,
+.msg-actions button:focus-visible {
+  color: var(--accent-strong);
+}

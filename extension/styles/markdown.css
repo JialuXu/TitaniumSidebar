@@ -1,0 +1,225 @@
+/* styles/markdown.css —— Markdown 正文、表格、围栏代码块与原文引用卡片 */
+
+.ai-content {
+  font-size: var(--font-size-body);
+  line-height: 1.65;
+  overflow-wrap: anywhere;
+}
+
+.ai-content h1,
+.ai-content h2,
+.ai-content h3,
+.ai-content h4 {
+  margin: 14px 0 6px;
+  line-height: 1.4;
+  font-weight: 600;
+}
+
+.ai-content h1 {
+  font-size: var(--font-size-display);
+}
+
+.ai-content h2 {
+  font-size: var(--font-size-title);
+}
+
+.ai-content h3 {
+  font-size: var(--font-size-subhead);
+}
+
+.ai-content h4 {
+  font-size: var(--font-size-body);
+}
+
+.ai-content p {
+  margin: var(--space-2) 0;
+}
+
+.ai-content ul,
+.ai-content ol {
+  margin: var(--space-2) 0;
+  padding-left: 22px;
+}
+
+.ai-content li {
+  margin: var(--space-1) 0;
+}
+
+.ai-content li > ul,
+.ai-content li > ol {
+  margin: var(--space-1) 0 0;
+}
+
+.ai-content del {
+  color: var(--text-2);
+}
+
+.ai-content a {
+  color: var(--accent-strong);
+}
+
+.ai-content hr {
+  border: none;
+  border-top: 1px solid var(--border);
+  margin: 14px 0;
+}
+
+.ai-content code {
+  font-family: var(--mono);
+  font-size: var(--font-size-sm);
+  background: var(--code-bg);
+  border-radius: var(--radius-xs);
+  padding: 1px 5px;
+}
+
+/* ========== 围栏代码块 ========== */
+
+.md-codeblock {
+  margin: 10px 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  overflow: hidden;
+}
+
+.md-codeblock-head {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: var(--space-1) 10px;
+  font-size: var(--font-size-caption);
+  color: var(--text-3);
+  background: var(--code-bg);
+  border-bottom: 1px solid var(--border);
+}
+
+.md-codeblock-lang {
+  margin-right: auto;
+}
+
+.md-copy-btn {
+  border: none;
+  border-radius: var(--radius-xs);
+  background: none;
+  padding: 2px var(--space-1);
+  font-family: inherit;
+  font-size: var(--font-size-caption);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.md-copy-btn:hover {
+  text-decoration: underline;
+}
+
+.md-codeblock pre {
+  margin: 0;
+  padding: 10px var(--space-3);
+  overflow-x: auto;
+}
+
+.md-codeblock pre code {
+  background: none;
+  padding: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  word-break: normal;
+  overflow-wrap: normal;
+}
+
+/* ========== 表格：数字不断行，宽表局部横向滚动 ========== */
+
+.md-table-wrap {
+  margin: 10px 0;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+}
+
+/* width: max-content + min-width: 100% 让窄表撑满卡片、多列宽表按内容自然展开并由外层横向滚动，
+   避免列宽被压缩到把金额、日期或百分比拆成多行 */
+.ai-content table {
+  border-collapse: collapse;
+  width: max-content;
+  min-width: 100%;
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 重置从 .ai-content 继承的任意断词：短数值保持单行完整，超长说明列在上限宽度处折行 */
+.ai-content th,
+.ai-content td {
+  border: 1px solid var(--border);
+  padding: 6px 10px;
+  text-align: left;
+  vertical-align: top;
+  word-break: normal;
+  overflow-wrap: break-word;
+  max-width: 240px;
+}
+
+.ai-content th {
+  background: var(--code-bg);
+  font-weight: 600;
+  white-space: nowrap;
+  max-width: none;
+}
+
+.ai-content thead tr th:first-child {
+  border-top: none;
+}
+
+.ai-content table tr > *:first-child {
+  border-left: none;
+}
+
+.ai-content table tr > *:last-child {
+  border-right: none;
+}
+
+.ai-content table tr:first-child > * {
+  border-top: none;
+}
+
+.ai-content table tr:last-child > td {
+  border-bottom: none;
+}
+
+/* ========== 引用卡片与原文定位徽标 ========== */
+
+.ai-content blockquote {
+  position: relative;
+  margin: 10px 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 0 var(--radius-sm) var(--radius-sm) 0;
+  color: var(--text-2);
+  font-size: var(--font-size-sm);
+}
+
+.ai-content blockquote.quote-verified {
+  padding-right: 96px;
+}
+
+.quote-badge {
+  position: absolute;
+  top: 6px;
+  right: var(--space-2);
+  border: none;
+  padding: 2px var(--space-2);
+  font-family: inherit;
+  font-size: var(--font-size-badge);
+  font-weight: 500;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.quote-badge:hover {
+  background: var(--accent-soft-hover);
+}

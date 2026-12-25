@@ -1,0 +1,403 @@
+/* styles/composer.css —— 未配置引导、技能建议与胶囊、输入框、附件托盘与「+」功能菜单 */
+
+/* 未配置接口引导条（公共警示外观见 components.css） */
+.config-hint {
+  flex-shrink: 0;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 0 var(--gap) var(--space-2);
+  padding: 6px var(--space-3);
+}
+
+/* ========== 技能建议条（主色浅底，区别于警示色的配置引导） ========== */
+
+.skill-suggest {
+  flex-shrink: 0;
+  padding: var(--space-2) var(--gap) 0;
+}
+
+.skill-suggest-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  font-size: var(--font-size-sm);
+  color: var(--text);
+  background: var(--accent-soft);
+  border-left: 2px solid var(--accent);
+  border-radius: var(--radius-sm);
+}
+
+.skill-suggest-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.skill-suggest-enable {
+  height: 24px;
+  padding: 0 10px;
+  font-size: var(--font-size-caption);
+}
+
+.skill-suggest-close {
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: none;
+  padding: 2px var(--space-1);
+  font-family: inherit;
+  font-size: var(--font-size-badge);
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.skill-suggest-close:hover {
+  color: var(--accent-strong);
+}
+
+/* ========== 输入区外框、临时提示与会话技能胶囊 ========== */
+
+.composer {
+  position: relative;
+  flex-shrink: 0;
+  padding: var(--space-2) var(--gap) var(--gap);
+  background: transparent;
+}
+
+.toast {
+  position: absolute;
+  left: 50%;
+  bottom: calc(100% + 2px);
+  z-index: var(--z-popover);
+  width: max-content;
+  max-width: calc(100% - 2 * var(--gap));
+  padding: 6px var(--space-3);
+  border-radius: var(--radius-md);
+  background: rgba(26, 26, 26, 0.88);
+  color: var(--text-inverse);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  text-align: center;
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+  box-shadow: var(--shadow-toast);
+  opacity: 0;
+  visibility: hidden;
+  pointer-events: none;
+  transform: translate(-50%, 4px);
+  transition:
+    opacity var(--duration-normal) ease,
+    transform var(--duration-normal) ease,
+    visibility 0s linear var(--duration-normal);
+}
+
+.toast.show {
+  opacity: 1;
+  visibility: visible;
+  transform: translate(-50%, 0);
+  transition:
+    opacity var(--duration-normal) ease,
+    transform var(--duration-normal) ease;
+}
+
+.skill-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  margin-bottom: 6px;
+  padding: 3px 6px 3px 10px;
+  font-size: var(--font-size-caption);
+  font-weight: 500;
+  color: var(--accent-strong);
+  background: var(--accent-soft);
+  border-radius: var(--radius-pill);
+}
+
+.skill-chip svg {
+  flex-shrink: 0;
+}
+
+.skill-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.skill-chip-remove {
+  flex-shrink: 0;
+  border: none;
+  background: none;
+  padding: 2px 5px;
+  font-family: inherit;
+  font-size: var(--font-size-badge);
+  color: inherit;
+  border-radius: var(--radius-pill);
+  cursor: pointer;
+}
+
+.skill-chip-remove:hover {
+  background: var(--accent-soft-hover);
+}
+
+/* ========== 输入卡片与附件托盘 ========== */
+
+.composer-card {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-2);
+  padding: 10px 10px 10px var(--space-3);
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-card);
+}
+
+.composer-card:focus-within,
+.composer-card.drop-target {
+  border-color: var(--accent);
+}
+
+/* 限制多附件时的托盘最大高度并内部纵向滚动，避免短窗口下挤没消息区与发送按钮；
+   顶部与右侧预留 6px 内边距，防止右上角 -6px 的移除圆钮被滚动容器裁切 */
+.attach-tray {
+  display: flex;
+  flex: 0 0 100%;
+  flex-wrap: wrap;
+  align-content: flex-start;
+  gap: var(--space-2);
+  max-height: min(116px, 22vh);
+  margin-top: -4px;
+  padding: 6px 6px 2px 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.attach-item {
+  position: relative;
+  flex-shrink: 0;
+  width: 52px;
+  height: 52px;
+}
+
+.attach-item img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+}
+
+.attach-remove {
+  position: absolute;
+  top: -6px;
+  right: -6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--font-size-badge);
+  line-height: 1;
+  cursor: pointer;
+}
+
+.attach-remove:hover {
+  color: var(--negative);
+  border-color: var(--negative);
+}
+
+.attach-file-item {
+  position: relative;
+  max-width: min(190px, 100%);
+  padding: 5px 22px 5px var(--space-2);
+}
+
+.attach-file-item.parsing {
+  color: var(--text-3);
+}
+
+/* ========== 「+」功能菜单 ========== */
+
+.composer-tools {
+  position: relative;
+  flex-shrink: 0;
+  align-self: center;
+}
+
+.plus-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 26px;
+  height: 26px;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  cursor: pointer;
+}
+
+.plus-btn:hover {
+  background: var(--accent-soft-hover);
+}
+
+.plus-btn svg {
+  transition: transform var(--duration-normal) ease;
+}
+
+.plus-btn.open svg {
+  transform: rotate(45deg);
+}
+
+/* 宽度随中英文内容自适应，同时受视口右缘约束；短窗口或多行输入时限制高度并允许内部滚动 */
+.plus-menu {
+  position: absolute;
+  left: 0;
+  bottom: calc(100% + var(--space-3));
+  width: max-content;
+  min-width: 224px;
+  max-width: calc(100vw - var(--gap) * 2 - 24px);
+  max-height: min(320px, calc(100vh - 96px));
+  padding: 6px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  opacity: 0;
+  transform: translateY(4px);
+  visibility: hidden;
+  transition:
+    opacity var(--duration-fast) ease,
+    transform var(--duration-fast) ease,
+    visibility var(--duration-fast);
+}
+
+.plus-menu.open {
+  opacity: 1;
+  transform: none;
+  visibility: visible;
+}
+
+.plus-menu-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: var(--space-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+  text-align: left;
+  cursor: pointer;
+}
+
+.plus-menu-item:hover:not(:disabled) {
+  background: var(--neutral-soft);
+}
+
+.plus-menu-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.plus-menu-item svg {
+  flex-shrink: 0;
+  color: var(--text-3);
+}
+
+.plus-menu-item.active {
+  color: var(--text);
+  font-weight: 500;
+  background: var(--accent-soft);
+}
+
+.plus-menu-item.active:hover:not(:disabled) {
+  background: var(--accent-soft-hover);
+}
+
+.plus-menu-item.active svg {
+  color: var(--accent);
+}
+
+.plus-menu-item.active .plus-menu-hint {
+  color: var(--text-inverse);
+  background: var(--accent);
+}
+
+.plus-menu-label {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.35;
+  overflow-wrap: break-word;
+}
+
+.plus-menu-hint {
+  flex-shrink: 0;
+  max-width: 52%;
+  padding: 3px var(--space-2);
+  font-size: var(--font-size-badge);
+  font-weight: 500;
+  color: var(--text-3);
+  background: var(--neutral-soft);
+  border-radius: var(--radius-pill);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* ========== 文本输入框与发送/停止按钮 ========== */
+
+.composer textarea {
+  flex: 1;
+  min-width: 0;
+  max-height: min(var(--composer-max-height), 25vh);
+  resize: none;
+  border: none;
+  padding: var(--space-1) 0;
+  font-family: inherit;
+  font-size: var(--font-size-body);
+  line-height: 1.5;
+  color: var(--text);
+  background: none;
+}
+
+.composer textarea::placeholder {
+  color: var(--text-3);
+}
+
+.composer textarea:focus {
+  outline: none;
+}
+
+.send-btn {
+  height: 28px;
+  padding: 0 14px;
+  font-size: var(--font-size-caption);
+  font-weight: 600;
+}
+
+.send-btn.stop {
+  background: var(--surface);
+  color: var(--text-2);
+  border: 1px solid var(--border);
+}
+
+.send-btn.stop:hover:not(:disabled) {
+  background: var(--surface);
+  color: var(--negative);
+  border-color: var(--negative);
+}
