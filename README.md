@@ -30,6 +30,7 @@ Click the gear icon, fill in **Model endpoints**, run **Test connection**, then 
 | Model | `deepseek-flash` (V4.1-Flash) | `qwen3.8:27b` (Qwen3.8 27B) |
 | Key | [DeepSeek platform](https://platform.deepseek.com) | Leave blank if no authentication is required |
 
+- Use **Tab** or **Shift+Tab** to move through settings. Press **Esc** to close the drawer and discard unsaved changes. Language changes take effect immediately.
 - **Multiple endpoints:** click **+** to add one. The one selected in the dropdown is in use.
 - **Model supports vision:** turn on to use screenshots and attached images.
 - **Context window:** enter the model's actual size, such as `128k`. Blank means 64k.

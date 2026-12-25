@@ -1,0 +1,85 @@
+/* styles/base.css —— 基础重置、面板全局布局、键盘焦点、滚动条与减少动效支持 */
+
+* {
+  box-sizing: border-box;
+}
+
+/* hidden 属性兜底：组件类里的 display 声明会压过 UA 默认规则，必须显式保障 */
+[hidden] {
+  display: none !important;
+}
+
+html,
+body {
+  height: 100%;
+  margin: 0;
+  overflow-x: hidden;
+}
+
+body {
+  display: flex;
+  flex-direction: column;
+  min-width: 320px;
+  font-family: var(--font);
+  font-size: var(--font-size-body);
+  color: var(--text);
+  /* 顶部棕色渐晕铺满视口且不随消息区滚动 */
+  background-color: var(--bg);
+  background-image: var(--bg-gradient);
+  background-repeat: no-repeat;
+  background-size: 100% 100%;
+}
+
+/* 键盘焦点可见态：按钮、摘要行、菜单项与链接统一采用主色清晰焦点环 */
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+/* 输入框与设置表单控件由自身或父卡片描边承接焦点，不叠加双层外框 */
+.composer textarea:focus-visible,
+.cfg-field input:focus-visible,
+.cfg-field select:focus-visible {
+  outline: none;
+}
+
+/* 细化滚动条，贴合暖纸基调 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+
+::-webkit-scrollbar-thumb {
+  background: #c8c3bb;
+  border-radius: var(--radius-xs);
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: #b3ada3;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+/* 减少动效偏好：停用持续呼吸动画与位移/淡入过渡，保留清晰静态指示（前置 body 压过后续模块同名选择器） */
+@media (prefers-reduced-motion: reduce) {
+  body .ctx-chip.reading .ctx-icon,
+  body .thinking i,
+  body .tool-activity.running > .tool-icon,
+  body .reasoning.live > summary::after {
+    animation: none;
+  }
+
+  body .trace-head .tool-icon,
+  body .msg-actions,
+  body .toast,
+  body .toast.show,
+  body .plus-btn svg,
+  body .plus-menu,
+  body .settings-mask,
+  body .settings,
+  body .history-item-del {
+    transition: none;
+  }
+}

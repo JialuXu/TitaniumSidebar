@@ -47,7 +47,7 @@ tests/
 
 ## 真实 DOM 测试（tests/dom/）
 
-`sidepanel.test.mjs` 在独立的 Chromium 配置中加载扩展，用预设的流式响应验证实时回复和历史回放、主动停止、受限页切换与恢复。
+`sidepanel.test.mjs` 在独立的 Chromium 配置中加载扩展，用预设的流式响应验证实时回复和历史回放、主动停止、受限页切换与恢复；`sidepanel-layout.test.mjs` 校验样式表契约、窄屏多列表格与附件排版、焦点隔离、文字对比度及减少动效支持。
 
 `snapshot.js`、`actions.js`、`extract-table.js`、`highlight.js` 的判定依赖真实排版（元素尺寸、命中点、计算样式、`<label>` 的激活行为），只能在浏览器里验证。这部分用 Playwright 驱动 Chromium，按需临时安装：
 
@@ -82,7 +82,7 @@ Run from the repo root with **Node.js ≥ 22.7**:
 node --test "tests/**/*.test.mjs"
 ```
 
-`unit/` holds one behaviour test file per core module, including the agent loop in `agent.js`; `contracts/` holds static checks of the repository's hard constraints (no `chrome.*` in core, self-contained injected functions, bilingual catalogs in sync, version numbers consistent). `dom/` runs the injected functions in a real Chromium against fixture pages that replicate component-library markup (native, Element UI, antd, sr-only and pure-ARIA checkboxes, a custom dropdown, keyboard defaults in text fields, rich text and scrollable areas, the debugger channel driven through a Playwright CDP session, tables read row by row with merged cells expanded, and the code sandbox with the whole extension loaded). `unit/tab-provider.test.mjs` checks tab ownership and action guards. `dom/sidepanel.test.mjs` loads the extension in a fresh Chromium profile and supplies local streaming responses to check reply rendering, history replay, stopping a turn and switching to an unreadable page. To run the browser tests, install Playwright temporarily.
+`unit/` holds one behaviour test file per core module, including the agent loop in `agent.js`; `contracts/` holds static checks of the repository's hard constraints (no `chrome.*` in core, self-contained injected functions, bilingual catalogs in sync, version numbers consistent). `dom/` runs the injected functions in a real Chromium against fixture pages that replicate component-library markup (native, Element UI, antd, sr-only and pure-ARIA checkboxes, a custom dropdown, keyboard defaults in text fields, rich text and scrollable areas, the debugger channel driven through a Playwright CDP session, tables read row by row with merged cells expanded, and the code sandbox with the whole extension loaded). `unit/tab-provider.test.mjs` checks tab ownership and action guards. `dom/sidepanel.test.mjs` loads the extension in a fresh Chromium profile and supplies local streaming responses to check reply rendering, history replay, stopping a turn and switching to an unreadable page; `dom/sidepanel-layout.test.mjs` checks stylesheet contracts, narrow-viewport table/attachment/menu layout, focus isolation, contrast ratios and reduced-motion support. To run the browser tests, install Playwright temporarily.
 
 ```sh
 npm install --no-save --no-package-lock playwright@1.56.1

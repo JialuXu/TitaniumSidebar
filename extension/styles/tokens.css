@@ -1,0 +1,92 @@
+/* styles/tokens.css —— 设计变量体系：配色、字号、间距、圆角、阴影、层级、动效与布局尺寸
+ *
+ * 视觉基调保留「磐石助手」暖纸底 + 棕金主色。
+ * 文字层级满足暖纸底（#ebe8e3）与白卡（#ffffff）双背景约 4.5:1 以上的普通文本对比度；
+ * 警示金（--caution）继续用于边框与浅底，警示文字单独取深色（--caution-text）。
+ */
+
+:root {
+  /* 表面与主色 */
+  --bg: #ebe8e3;
+  --bg-gradient: linear-gradient(
+    167.84deg,
+    rgba(143, 90, 60, 0.2) 6.875%,
+    rgba(143, 90, 60, 0) 58.625%
+  );
+  --surface: #ffffff;
+  --code-bg: #f1eee9;
+  --accent: #8f5a3c;
+  /* 浅棕底与顶部渐晕叠加时的文字用深棕，实底按钮沿用主色 */
+  --accent-strong: #70402a;
+  --accent-soft: rgba(143, 90, 60, 0.12);
+  --accent-soft-hover: rgba(143, 90, 60, 0.2);
+
+  /* 文字色阶（--text-3 在暖纸底约 4.53:1，白底约 5.54:1） */
+  --text: #1a1a1a;
+  --text-2: #524f4c;
+  --text-3: #6b6864;
+  --text-inverse: #ffffff;
+
+  /* 边框、导轨与遮罩 */
+  --border: #d6d3cf;
+  --rail: rgba(26, 26, 26, 0.18);
+  --neutral-soft: rgba(26, 26, 26, 0.05);
+  --overlay-mask: rgba(26, 26, 26, 0.32);
+  --overlay-viewer: rgba(26, 26, 26, 0.72);
+
+  /* 语义状态色 */
+  --positive: #3f6c46;
+  --caution: #b3862f;
+  --caution-text: #6b490f;
+  --caution-soft: rgba(179, 134, 47, 0.1);
+  --negative: #8e3020;
+  --negative-soft: rgba(166, 59, 42, 0.07);
+
+  /* 字体族与收敛后的字号阶梯 */
+  --font: -apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei",
+    "Segoe UI", sans-serif;
+  --mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  --font-size-badge: 10px;
+  --font-size-caption: 11px;
+  --font-size-sm: 12px;
+  --font-size-body: 13px;
+  --font-size-subhead: 14px;
+  --font-size-title: 15px;
+  --font-size-display: 16px;
+
+  /* 间距阶梯 */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --gap: var(--space-4);
+
+  /* 圆角 */
+  --radius-xs: 4px;
+  --radius-sm: 8px;
+  --radius-md: 12px;
+  --radius-lg: 16px;
+  --radius-pill: 999px;
+
+  /* 阴影 */
+  --shadow-card: 0 2px 10px rgba(26, 26, 26, 0.05);
+  --shadow-toast: 0 4px 14px rgba(26, 26, 26, 0.14);
+  --shadow-popover: 0 8px 24px rgba(26, 26, 26, 0.14);
+  --shadow-drawer: -4px 0 16px rgba(26, 26, 26, 0.08);
+
+  /* 层级 */
+  --z-popover: 6;
+  --z-mask: 10;
+  --z-drawer: 11;
+  --z-viewer: 20;
+
+  /* 动效时长 */
+  --duration-fast: 0.15s;
+  --duration-normal: 0.2s;
+
+  /* 关键布局尺寸 */
+  --header-height: 40px;
+  --composer-max-height: 160px;
+}

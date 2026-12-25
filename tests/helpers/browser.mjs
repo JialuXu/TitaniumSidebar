@@ -35,3 +35,17 @@ export function inject(page, fn, args) {
 export function settle(page) {
   return page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0))));
 }
+
+// 初始 HTML 已有产品名。等外壳读完配置并写入版本号，避免首次迁移覆盖测试配置。
+export async function openSidepanel(panel, url, config) {
+  const ready = () => panel.waitForFunction(() =>
+    document.querySelector('#app-version').textContent === 'Titanium v' + chrome.runtime.getManifest().version);
+  await panel.goto(url);
+  await ready();
+  await panel.evaluate(async (config) => {
+    await chrome.storage.local.clear();
+    await chrome.storage.local.set({ config });
+  }, config);
+  await panel.reload();
+  await ready();
+}

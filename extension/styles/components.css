@@ -1,0 +1,287 @@
+/* styles/components.css —— 公共组件：按钮、浮层容器、文件胶囊、提示条与通用表单控件 */
+
+/* ========== 按钮体系 ========== */
+
+/* 主操作实底胶囊按钮（设置保存、发送、建议条启用） */
+.primary-btn,
+.send-btn,
+.skill-suggest-enable {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  color: var(--text-inverse);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.primary-btn:hover:not(:disabled),
+.send-btn:hover:not(:disabled),
+.skill-suggest-enable:hover:not(:disabled) {
+  background: var(--accent-strong);
+}
+
+.primary-btn {
+  padding: 7px 18px;
+}
+
+/* 次操作描边胶囊按钮（测试连接、拒绝确认、导入导出设置） */
+.ghost-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  padding: 7px var(--space-4);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.ghost-btn:hover:not(:disabled) {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+/* 顶部栏白底胶囊按钮（新对话） */
+.pill-btn {
+  display: inline-flex;
+  align-items: center;
+  flex-shrink: 0;
+  gap: 6px;
+  height: 28px;
+  padding: 0 var(--space-3);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: var(--surface);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--font-size-caption);
+  font-weight: 500;
+  cursor: pointer;
+}
+
+.pill-btn svg {
+  color: var(--accent);
+}
+
+.pill-btn:hover {
+  border-color: var(--accent);
+  color: var(--text);
+}
+
+/* 顶部栏描边圆钮（历史、导出、设置） */
+.round-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  width: 28px;
+  height: 28px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-pill);
+  background: none;
+  color: var(--text-2);
+  cursor: pointer;
+}
+
+.round-btn:hover:not(:disabled),
+.round-btn.open {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.round-btn:disabled {
+  opacity: 0.42;
+  cursor: default;
+}
+
+/* 无边框轻图标按钮（抽屉关闭、接口套新增/删除） */
+.icon-btn {
+  border: none;
+  border-radius: var(--radius-sm);
+  background: none;
+  padding: 5px var(--space-2);
+  color: var(--text-2);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  cursor: pointer;
+}
+
+.icon-btn:hover:not(:disabled) {
+  background: var(--neutral-soft);
+  color: var(--text);
+}
+
+/* 行内文字链接按钮（未配置引导条「去设置」） */
+.link-btn {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent-strong);
+  font-family: inherit;
+  font-size: var(--font-size-sm);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
+/* ========== 浮层容器与菜单标题 ========== */
+
+/* 浮层公共白卡（页面详情、历史会话、导出会话、「+」功能菜单） */
+.ctx-detail,
+.history-pop,
+.export-pop,
+.plus-menu {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-popover);
+  z-index: var(--z-popover);
+}
+
+/* 锚定在顶部栏下方的三类浮层统一跟随 --header-height */
+.ctx-detail,
+.history-pop,
+.export-pop {
+  position: fixed;
+  top: calc(var(--header-height) + var(--space-2));
+}
+
+/* 浮层内紧凑分组标题（「+」菜单与导出浮层共用） */
+.plus-menu-title,
+.export-pop-head {
+  display: block;
+  padding: var(--space-1) var(--space-2) 6px;
+  font-size: var(--font-size-badge);
+  font-weight: 600;
+  letter-spacing: 0.1em;
+  color: var(--text-3);
+}
+
+/* ========== 文件附件胶囊 ========== */
+
+/* 已发送消息文件胶囊与输入托盘文件草稿共用基础外观 */
+.msg-file-chip,
+.attach-file-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--font-size-caption);
+  line-height: 1.3;
+}
+
+.msg-file-chip svg,
+.attach-file-item svg {
+  flex-shrink: 0;
+  color: var(--accent);
+}
+
+.file-chip-name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* ========== 提示条与错误横幅 ========== */
+
+/* 警示提示条（输出截断/能力降级、未配置接口引导、历史流式中提示）：
+   边框保留警示金色，文字采用高对比度深金棕，长编号/文件名强制可折行 */
+.msg-note,
+.config-hint,
+.history-hint {
+  padding: 7px var(--space-3);
+  border-left: 2px solid var(--caution);
+  border-radius: var(--radius-sm);
+  background: var(--caution-soft);
+  color: var(--caution-text);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+/* 错误提示条（消息内报错与压缩上下文独立错误行） */
+.msg-error {
+  margin-top: var(--space-2);
+  padding: var(--space-2) var(--space-3);
+  border-left: 2px solid var(--negative);
+  border-radius: var(--radius-sm);
+  background: var(--negative-soft);
+  color: var(--negative);
+  font-size: var(--font-size-sm);
+  line-height: 1.6;
+  overflow-wrap: anywhere;
+}
+
+.msg-error.standalone {
+  margin-bottom: 10px;
+}
+
+/* ========== 通用表单控件 ========== */
+
+.cfg-field {
+  display: block;
+  margin-bottom: var(--space-3);
+  font-size: var(--font-size-sm);
+  color: var(--text-2);
+}
+
+.cfg-field input,
+.cfg-field select {
+  display: block;
+  width: 100%;
+  height: 32px;
+  margin-top: var(--space-1);
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-sm);
+  background: var(--surface);
+  color: var(--text);
+  font-family: inherit;
+  font-size: var(--font-size-body);
+}
+
+.cfg-field select {
+  padding: 0 6px;
+  cursor: pointer;
+}
+
+.cfg-field input:focus,
+.cfg-field select:focus {
+  outline: none;
+  border-color: var(--accent);
+}
+
+.cfg-switch {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  margin: 14px 0;
+  font-size: var(--font-size-body);
+  color: var(--text);
+  cursor: pointer;
+}
+
+.cfg-switch input {
+  accent-color: var(--accent);
+}
+
+/* 开关下方的补充说明（如截图/图片无法脱敏告知）：提高对比度保证可读性 */
+.cfg-hint {
+  margin: -8px 0 14px var(--space-6);
+  font-size: var(--font-size-caption);
+  line-height: 1.6;
+  color: var(--text-2);
+}

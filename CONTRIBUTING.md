@@ -73,7 +73,7 @@ Switching language re-renders static text, the status bar, the **+** menu and th
 
 - **Comments are written in Chinese.** The codebase is consistent about this; please match it.
 - Non-trivial logic (SSE parsing, Markdown rendering, table conversion, redaction, quote verification) lives in its own named function or file, with a comment explaining the why.
-- CSS colours and spacing go through variables in `sidepanel.css`.
+- CSS colours, typography and spacing go through variables in `extension/styles/tokens.css`.
 - No dead code, no commented-out blocks, no `console.log` left behind.
 
 ## Out of scope
@@ -194,7 +194,7 @@ Chrome / Edge ≥ 114，ES2020+，不做老浏览器降级、不加 polyfill。�
 
 - **注释一律用中文**，代码库在这点上是一致的，请保持。
 - 关键逻辑（SSE 解析、Markdown 渲染、表格转换、脱敏、引用校验）拆成独立命名函数或独立文件，并写清楚「为什么这么做」。
-- CSS 的配色与间距走 `sidepanel.css` 里的变量。
+- CSS 的配色、字号与间距走 `extension/styles/tokens.css` 里的变量。
 - 不留死代码、不留注释掉的代码块、不留调试用的 `console.log`。
 
 ## 不在范围内
